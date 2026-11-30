@@ -46,7 +46,7 @@ public class UsersController(AppDbContext db) : ControllerBase
         if (string.IsNullOrWhiteSpace(dto.Password) || dto.Password.Length < 8 || Encoding.UTF8.GetByteCount(dto.Password) > 72)
             return BadRequest("Use at least 8 characters and at most 72 UTF-8 bytes for the password");
         if (dto.Role is not (UserRole.Manager or UserRole.Employee or UserRole.TeamLead or UserRole.QATester))
-            return BadRequest("New team members must be Developers, QA Testers, Project Managers, or Team Leads");
+            return BadRequest("New team members must be Employees, QA Testers, Project Managers, or Team Leads");
 
         var email = dto.Email.Trim();
         if (!new EmailAddressAttribute().IsValid(email))

@@ -1,0 +1,29 @@
+.glare-hover {
+  position: relative;
+  display: block;
+  width: var(--glare-width);
+  height: var(--glare-height);
+  overflow: hidden;
+  border: 1px solid var(--glare-border);
+  border-radius: var(--glare-radius);
+  isolation: isolate;
+}
+
+.glare-hover__glare {
+  position: absolute;
+  z-index: 3;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.glare-hover__band {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: block;
+  mix-blend-mode: screen;
+  pointer-events: none;
+}

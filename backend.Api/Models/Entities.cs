@@ -7,6 +7,7 @@ public enum DeadlineExtensionStatus { Pending = 1, Approved = 2, Rejected = 3 }
 // Keep Completed at 3 so existing SQL rows marked Done remain completed.
 public enum WorkStatus { Todo = 1, InProgress = 2, Completed = 3, InReview = 4 }
 public enum TaskPriority { Low = 1, Normal = 2, High = 3 }
+public enum BugStatus { Open = 1, Resolved = 2, Confirmed = 3 }
 
 public class User
 {
@@ -118,6 +119,42 @@ public class TaskComment
     public int AuthorId { get; set; }
     public User Author { get; set; } = null!;
     public string Content { get; set; } = "";
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+}
+
+public class TaskBug
+{
+    public int Id { get; set; }
+    public int TaskId { get; set; }
+    public ProjectTask Task { get; set; } = null!;
+    public string Title { get; set; } = "";
+    public string Description { get; set; } = "";
+    public BugStatus Status { get; set; } = BugStatus.Open;
+    public int ReportedById { get; set; }
+    public User ReportedBy { get; set; } = null!;
+    public DateTime ReportedAt { get; set; } = DateTime.UtcNow;
+    public int? ResolvedById { get; set; }
+    public User? ResolvedBy { get; set; }
+    public string? Resolution { get; set; }
+    public DateTime? ResolvedAt { get; set; }
+    public int? ConfirmedById { get; set; }
+    public User? ConfirmedBy { get; set; }
+    public string? QAComment { get; set; }
+    public DateTime? ConfirmedAt { get; set; }
+    public ICollection<BugMessage> Messages { get; set; } = new List<BugMessage>();
+}
+
+public class BugMessage
+{
+    public int Id { get; set; }
+    public int BugId { get; set; }
+    public TaskBug Bug { get; set; } = null!;
+    public int AuthorId { get; set; }
+    public User Author { get; set; } = null!;
+    public string Content { get; set; } = "";
+    public string? AttachmentFileName { get; set; }
+    public string? AttachmentStoredName { get; set; }
+    public long? AttachmentSize { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 }
 

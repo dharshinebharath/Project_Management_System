@@ -5,15 +5,17 @@ import './App.css'
 const PROJECT_STATUS = { 1: 'Active', 2: 'Completed', 3: 'On hold' }
 const TASK_STATUS = { 1: 'To Do', 2: 'In Progress', 3: 'Completed', 4: 'In Review' }
 const TASK_PRIORITY = { 1: 'Low', 2: 'Normal', 3: 'High' }
+const BUG_STATUS = { 1: 'Open', 2: 'Resolved', 3: 'Confirmed' }
 const ROLE_NAMES = {
-  1: 'Admin', 2: 'Project Manager', 3: 'Developer', 4: 'Team Lead', 5: 'QA Tester',
-  Admin: 'Admin', Manager: 'Project Manager', Employee: 'Developer', TeamLead: 'Team Lead', QATester: 'QA Tester',
+  1: 'Admin', 2: 'Project Manager', 3: 'Employee', 4: 'Team Lead', 5: 'QA Tester',
+  Admin: 'Admin', Manager: 'Project Manager', Employee: 'Employee', TeamLead: 'Team Lead', QATester: 'QA Tester',
 }
 const SESSION_KEY = 'novac-session'
 const PREVIOUS_SESSION_KEY = 'nova-session'
 const ActionFeedback = createContext(null)
 const NOTIFICATION_DURATION_MS = 4500
 const TEAM_ACTIVITY_REFRESH_MS = 10000
+const BUG_CHAT_REFRESH_MS = 5000
 
 function useNotification() {
   const [notification, setNotification] = useState(null)
@@ -129,6 +131,8 @@ function App() {
   const [projects, setProjects] = useState([])
   const [summary, setSummary] = useState(null)
   const [people, setPeople] = useState([])
+  const [qaBugs, setQaBugs] = useState([])
+  const [selectedBug, setSelectedBug] = useState(null)
   const [peopleLoading, setPeopleLoading] = useState(true)
   const [peopleError, setPeopleError] = useState('')
   const [managers, setManagers] = useState([])
@@ -217,6 +221,17 @@ function App() {
       controller.abort()
     }
   }, [reload, role, session?.token, setError, setTeamLeadError])
+
+  useEffect(() => {
+    if (role !== 'QATester' || !session?.token) return
+    const controller = new AbortController()
+    api('/qa/bugs', { token: session.token, signal: controller.signal })
+      .then(setQaBugs)
+      .catch((requestError) => {
+        if (!controller.signal.aborted) setError(requestError.message)
+      })
+    return () => controller.abort()
+  }, [reload, role, session?.token, setError])
 
   useEffect(() => {
     if (role !== 'Admin' || !session?.token) return
@@ -445,6 +460,7 @@ function App() {
     localStorage.removeItem(SESSION_KEY)
     localStorage.removeItem(PREVIOUS_SESSION_KEY)
     setSession(null)
+    setSelectedBug(null)
     setSelectedProject(null)
     setSelectedTaskId(null)
     setProjectData(null)
@@ -510,6 +526,25 @@ function App() {
     setSelectedTaskId(task.id)
   }
 
+  function openQaBugTask(group) {
+    const project = projects.find((item) => item.id === group.projectId)
+    if (!project) return
+    setPage(role === 'TeamLead' ? 'My Projects' : 'Projects')
+    setSelectedProject(project)
+    setSelectedTaskId(group.taskId)
+  }
+
+  function openBug(bug, task) {
+    setSelectedBug({
+      ...bug,
+      projectId: task?.projectId ?? selectedProject?.id ?? bug.projectId,
+      taskId: task?.id ?? bug.taskId,
+      projectName: selectedProject?.name ?? bug.projectName,
+      taskTitle: task?.title ?? bug.taskTitle,
+      assignedToName: task?.assignedToName ?? bug.assignedToName,
+    })
+  }
+
   function clearPageFeedback() {
     setError('')
     setActionError('')
@@ -521,6 +556,7 @@ function App() {
     clearPageFeedback()
     setNotice('')
     setPage(nextPage)
+    setSelectedBug(null)
     setSelectedProject(null)
     setSelectedTaskId(null)
   }
@@ -528,6 +564,7 @@ function App() {
   function openProject(project) {
     clearPageFeedback()
     setSelectedTaskId(null)
+    setSelectedBug(null)
     setSelectedProject(project)
   }
 
@@ -560,6 +597,7 @@ function App() {
       { label: role === 'Admin' ? 'Projects' : 'My Projects', icon: '▦' },
       ...(role === 'Admin' ? [{ label: 'Employee Management', icon: '♙' }] : []),
       ...(role === 'Admin' ? [{ label: 'Deadline Extensions', icon: '◷', count: deadlineExtensionRequests.length }] : []),
+      ...(role === 'QATester' ? [{ label: 'Bug Reports', icon: '!' }] : []),
     ]
 
   return (
@@ -607,7 +645,9 @@ function App() {
           {notice && <div className="alert alert-success page-notice" role="status"><span>{notice}</span><button onClick={() => setNotice('')} aria-label="Dismiss message">×</button></div>}
           {loading && !projects.length ? <div className="loading-state"><span className="spinner" />Loading your workspace…</div> : null}
 
-          {selectedProject ? (
+          {selectedBug ? (
+            <BugDetailPage bug={selectedBug} session={session} onBack={() => setSelectedBug(null)} />
+          ) : selectedProject ? (
             <ProjectView
               key={selectedProject.id}
               project={selectedProject}
@@ -664,6 +704,16 @@ function App() {
               onReviewTask={(taskId, values) => perform(() => api(`/projects/${selectedProject.id}/tasks/${taskId}/review`, {
                 token: session.token, method: 'PUT', body: jsonBody(values),
               }), values.approve ? 'Task approved' : 'Task returned for changes')}
+              onReportBug={(taskId, values) => perform(() => api(`/projects/${selectedProject.id}/tasks/${taskId}/bugs`, {
+                token: session.token, method: 'POST', body: jsonBody(values),
+              }), 'Bug reported')}
+              onResolveBug={(taskId, bugId, values) => perform(() => api(`/projects/${selectedProject.id}/tasks/${taskId}/bugs/${bugId}/resolve`, {
+                token: session.token, method: 'PUT', body: jsonBody(values),
+              }), 'Bug resolution submitted')}
+              onConfirmBug={(taskId, bugId, values) => perform(() => api(`/projects/${selectedProject.id}/tasks/${taskId}/bugs/${bugId}/confirm`, {
+                token: session.token, method: 'PUT', body: jsonBody(values),
+              }), values.confirm ? 'Bug confirmed' : 'Bug returned to developer')}
+              onOpenBug={openBug}
               onUploadTaskFile={(taskId, file) => {
                 const formData = new FormData()
                 formData.append('file', file)
@@ -676,6 +726,7 @@ function App() {
               editProjectModal={modal === 'editProject'}
               taskModal={modal === 'task'}
               teamModal={modal === 'team'}
+              memberModal={modal === 'member'}
               onCloseModal={() => setModal('')}
             />
           ) : page === 'Overview' ? (
@@ -700,6 +751,8 @@ function App() {
                   if (success) setDeadlineQueueReload((value) => value + 1)
                 })}
             />
+          ) : role === 'QATester' && page === 'Bug Reports' ? (
+            <QABugReportsPage bugs={qaBugs} onOpenTask={openQaBugTask} onOpenBug={openBug} />
           ) : role === 'TeamLead' && page === 'Dashboard' ? (
             <TeamLeadDashboard
               stats={teamLeadStats}
@@ -943,6 +996,7 @@ function ProjectView({
   project, projectError, onDismissProjectError, detail, tasks, stats, history, people, teamRosterLoading, managers, teamLeads, teams, deadlineExtensions, deadlineExtensionsLoading, selectedTask, role, session, busy, projectLoading,
   canEditProject, onBack, onEditProject, onAddTask, onAddTeam, onOpenTask, onCloseTask,
   onCreateTask, onCreateTeam, onUpdateTeam, onUpdateTask, onReviewTask,
+  onReportBug, onResolveBug, onConfirmBug, onOpenBug,
   onUploadTaskFile, onDownloadTaskFile, onUpdateProject, onRequestDeadlineExtension, onCreateDeadlineExtension,
   deadlineExtensionModal, editProjectModal, taskModal, teamModal, onCloseModal,
 }) {
@@ -1026,6 +1080,10 @@ function ProjectView({
         onClose={onCloseTask}
         onUpdate={onUpdateTask}
         onReview={onReviewTask}
+        onReportBug={onReportBug}
+        onResolveBug={onResolveBug}
+        onConfirmBug={onConfirmBug}
+        onOpenBug={(bug) => onOpenBug(bug, selectedTask)}
         onUploadFile={onUploadTaskFile}
         onDownloadFile={onDownloadTaskFile}
       />}
@@ -1190,6 +1248,262 @@ function TeamLeadTasksPage({ tasks, error, onOpenTask }) {
   )
 }
 
+function QABugReportsPage({ bugs, onOpenTask, onOpenBug }) {
+  const groupedBugs = bugs.reduce((groups, bug) => {
+    const key = `${bug.projectId}:${bug.taskId}`
+    if (!groups.has(key)) {
+      groups.set(key, {
+        projectId: bug.projectId,
+        projectName: bug.projectName,
+        taskId: bug.taskId,
+        taskTitle: bug.taskTitle,
+        assignedToName: bug.assignedToName,
+        bugs: [],
+      })
+    }
+    groups.get(key).bugs.push(bug)
+    return groups
+  }, new Map())
+
+  return (
+    <>
+      <div className="page-heading">
+        <div><div className="eyebrow">QUALITY ASSURANCE</div><h1>Bug reports</h1><p>All reported bugs across your project tasks.</p></div>
+      </div>
+      <section className="panel task-panel">
+        {groupedBugs.size ? [...groupedBugs.values()].map((group) => (
+          <section className="team-section" key={`${group.projectId}:${group.taskId}`}>
+            <div className="subheading">
+              <div><h3>{group.taskTitle}</h3><small>{group.projectName} · Assigned to {group.assignedToName || 'Unassigned'}</small></div>
+              <button className="text-button" onClick={() => onOpenTask(group)}>Open task</button>
+            </div>
+            <div className="task-files">
+              {group.bugs.map((bug) => (
+                <article className="task-file bug-row" key={bug.id}>
+                  <span className="task-status-dot status-4" />
+                  <div className="bug-row-content">
+                    <button className="bug-open-button" type="button" onClick={() => onOpenBug(bug)}>
+                      <strong>{bug.title}</strong><span>Open conversation <span aria-hidden="true">↗</span></span>
+                    </button>
+                    <small>{BUG_STATUS[bug.status]} · Reported by {bug.reportedBy} · {formatDate(bug.reportedAt)}</small>
+                    <p className="task-description">{bug.description}</p>
+                    {bug.resolution && <p><strong>Resolution:</strong> {bug.resolution}</p>}
+                    {bug.qaComment && <p><strong>QA:</strong> {bug.qaComment}</p>}
+                  </div>
+                </article>
+              ))}
+            </div>
+          </section>
+        )) : <EmptyState title="No bugs reported" detail="Bug reports from your project tasks will appear here." />}
+      </section>
+    </>
+  )
+}
+
+function BugDetailPage({ bug, session, onBack }) {
+  const [messages, setMessages] = useState(null)
+  const [draft, setDraft] = useState('')
+  const [attachment, setAttachment] = useState(null)
+  const [sending, setSending] = useState(false)
+  const [error, setError] = useNotification()
+  const messagesEnd = useRef(null)
+  const attachmentInput = useRef(null)
+  const endpoint = `/projects/${bug.projectId}/tasks/${bug.taskId}/bugs/${bug.id}/messages`
+
+  useEffect(() => {
+    const controller = new AbortController()
+    let active = true
+    let requestPending = false
+
+    async function refreshMessages() {
+      if (requestPending || document.hidden) return
+      requestPending = true
+      try {
+        const rows = await api(endpoint, { token: session.token, signal: controller.signal })
+        if (active) {
+          setMessages(rows)
+          setError('')
+        }
+      } catch (requestError) {
+        if (active && !controller.signal.aborted) setError(requestError.message)
+      } finally {
+        requestPending = false
+      }
+    }
+
+    refreshMessages()
+    const timer = window.setInterval(refreshMessages, BUG_CHAT_REFRESH_MS)
+    return () => {
+      active = false
+      controller.abort()
+      window.clearInterval(timer)
+    }
+  }, [endpoint, session.token, setError])
+
+  useEffect(() => {
+    messagesEnd.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+  }, [messages?.length])
+
+  async function sendMessage(event) {
+    event.preventDefault()
+    const content = draft.trim()
+    if ((!content && !attachment) || sending) return
+    setSending(true)
+    setError('')
+    try {
+      const body = new FormData()
+      if (content) body.append('content', content)
+      if (attachment) body.append('file', attachment)
+      const message = await api(endpoint, {
+        token: session.token,
+        method: 'POST',
+        body,
+      })
+      setMessages((current) => [...(current || []), message])
+      setDraft('')
+      setAttachment(null)
+      if (attachmentInput.current) attachmentInput.current.value = ''
+    } catch (requestError) {
+      setError(requestError.message)
+    } finally {
+      setSending(false)
+    }
+  }
+
+  function chooseAttachment(event) {
+    const file = event.target.files?.[0]
+    if (!file) return
+    if (file.size === 0) {
+      setError('Choose a file that is not empty.')
+      event.target.value = ''
+      return
+    }
+    if (file.size > 20_000_000) {
+      setError('Attachments must be 20 MB or smaller.')
+      event.target.value = ''
+      return
+    }
+    setError('')
+    setAttachment(file)
+  }
+
+  async function downloadAttachment(message) {
+    try {
+      await downloadFile(`${endpoint}/${message.id}/attachment`, session.token, message.attachmentFileName)
+    } catch (requestError) {
+      setError(requestError.message)
+    }
+  }
+
+  return <>
+    <button className="back-link bug-back-link" type="button" onClick={onBack}>← &nbsp;Back</button>
+    <header className="bug-detail-heading">
+      <div>
+        <div className="eyebrow">BUG DETAILS <span>·</span> #{bug.id}</div>
+        <h1>{bug.title}</h1>
+        <p>{bug.projectName} <span>›</span> {bug.taskTitle}</p>
+      </div>
+      <span className={`bug-detail-status bug-detail-status-${bug.status}`}>{BUG_STATUS[bug.status]}</span>
+    </header>
+    <div className="bug-detail-layout">
+      <section className="panel bug-overview-panel">
+        <div className="bug-overview-heading">
+          <span className="bug-overview-mark">!</span>
+          <div><small>REPORTED ISSUE</small><strong>Bug #{bug.id}</strong></div>
+        </div>
+        <h2>{bug.title}</h2>
+        <p className="bug-detail-description">{bug.description}</p>
+        {(bug.resolution || bug.qaComment) && <div className="bug-resolution-details">
+          {bug.resolution && <div><small>DEVELOPER RESOLUTION</small><p>{bug.resolution}</p></div>}
+          {bug.qaComment && <div><small>QA FOLLOW-UP</small><p>{bug.qaComment}</p></div>}
+        </div>}
+        <dl className="bug-detail-meta">
+          <div><dt>PROJECT</dt><dd>{bug.projectName}</dd></div>
+          <div><dt>TASK</dt><dd>{bug.taskTitle}</dd></div>
+          <div><dt>ASSIGNED DEVELOPER</dt><dd>{bug.assignedToName || 'Unassigned'}</dd></div>
+          <div><dt>REPORTED BY</dt><dd>{bug.reportedBy}</dd></div>
+          <div><dt>REPORTED</dt><dd>{formatDate(bug.reportedAt)}</dd></div>
+        </dl>
+      </section>
+      <section className="panel bug-chat-panel" aria-label="Bug conversation">
+        <header className="bug-chat-heading">
+          <div className="bug-chat-heading-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H6l-3 2v-5.5A7.5 7.5 0 1 1 20 11.5Z" /><path d="M8 11.5h8M8 14.5h5" /></svg>
+          </div>
+          <div className="bug-chat-heading-copy"><span>BUG THREAD</span><h2>Team conversation</h2><p>Coordinate the fix and verify the result.</p></div>
+          <span className="bug-chat-private-badge"><span /> Private</span>
+        </header>
+        <div className="bug-chat-participants">
+          <span className="bug-participant-avatar qa">{initials(bug.reportedBy || 'QA')}</span>
+          <span className="bug-chat-participant-copy"><strong>{bug.reportedBy || 'Reporting QA'}</strong><small>Reporting QA</small></span>
+          <span className="bug-chat-participant-divider" aria-hidden="true">↔</span>
+          <span className="bug-participant-avatar developer">{initials(bug.assignedToName || 'Developer')}</span>
+          <span className="bug-chat-participant-copy"><strong>{bug.assignedToName || 'Unassigned'}</strong><small>Assigned developer</small></span>
+          <span className="bug-chat-sync-label"><span /> Live thread</span>
+        </div>
+        <div className="bug-chat-messages" role="log" aria-live="polite" aria-label="Conversation messages">
+          {messages === null && !error && <div className="bug-chat-state"><span className="bug-chat-loading-spinner" /><strong>Opening conversation</strong><small>Getting the latest updates…</small></div>}
+          {messages?.length === 0 && <div className="bug-chat-state bug-chat-empty-state"><span className="bug-chat-empty-icon" aria-hidden="true">↗</span><strong>Start the conversation</strong><small>Share what you found, ask a question, or attach a screenshot to help move this bug forward.</small></div>}
+          {messages?.map((message) => {
+            const ownMessage = message.authorId === session.id
+            return <article className={`bug-chat-message ${ownMessage ? 'is-own-message' : ''}`} key={message.id}>
+              <span className={`bug-chat-message-avatar ${message.authorRole === 5 ? 'is-qa' : 'is-developer'}`} aria-hidden="true">{initials(message.authorName)}</span>
+              <div className="bug-chat-message-body">
+                <div className="bug-chat-message-meta">
+                  <strong>{ownMessage ? 'You' : message.authorName}</strong>
+                  <span>{ROLE_NAMES[message.authorRole] || 'Workspace member'}</span>
+                  <time dateTime={message.createdAt}>{new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(message.createdAt))}</time>
+                </div>
+                {message.content && <p>{message.content}</p>}
+                {message.attachmentFileName && <button className="bug-chat-attachment" type="button" onClick={() => downloadAttachment(message)}>
+                  <span className="bug-chat-attachment-icon" aria-hidden="true">
+                    <svg viewBox="0 0 20 20"><path d="M11.5 5.5 7 10a2.1 2.1 0 0 0 3 3l5-5a3.5 3.5 0 0 0-5-5l-6 6a5 5 0 0 0 7 7l4-4" /></svg>
+                  </span>
+                  <span className="bug-chat-attachment-copy"><strong>{message.attachmentFileName}</strong><small>{formatAttachmentSize(message.attachmentSize)}</small></span>
+                  <svg className="bug-chat-download-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v9m0 0 3-3m-3 3L7 9m-3 5v3h12v-3" /></svg>
+                </button>}
+              </div>
+            </article>
+          })}
+          <span ref={messagesEnd} />
+        </div>
+        {error && <p className="alert alert-error bug-chat-error" role="alert">{error}</p>}
+        <form className="bug-chat-form" onSubmit={sendMessage}>
+          {attachment && <div className="bug-chat-selected-file">
+            <span className="bug-chat-attachment-icon" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M11.5 5.5 7 10a2.1 2.1 0 0 0 3 3l5-5a3.5 3.5 0 0 0-5-5l-6 6a5 5 0 0 0 7 7l4-4" /></svg></span>
+            <span className="bug-chat-attachment-copy"><strong>{attachment.name}</strong><small>{formatAttachmentSize(attachment.size)} · Ready to send</small></span>
+            <button type="button" aria-label="Remove attachment" disabled={sending} onClick={() => {
+              setAttachment(null)
+              if (attachmentInput.current) attachmentInput.current.value = ''
+            }}>×</button>
+          </div>}
+          <textarea value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Write a message…" aria-label="Write a message" rows="2" maxLength="5000" disabled={sending || messages === null} />
+          <div className="bug-chat-composer-footer">
+            <div className="bug-chat-composer-tools">
+              <input ref={attachmentInput} type="file" className="visually-hidden" onChange={chooseAttachment} disabled={sending || messages === null} />
+              <button className="bug-chat-attach-button" type="button" onClick={() => attachmentInput.current?.click()} disabled={sending || messages === null} aria-label="Attach a file">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M11.5 5.5 7 10a2.1 2.1 0 0 0 3 3l5-5a3.5 3.5 0 0 0-5-5l-6 6a5 5 0 0 0 7 7l4-4" /></svg>
+                <span>Attach file</span>
+              </button>
+              <small>Up to 20 MB · Private to this conversation</small>
+            </div>
+            <button type="submit" className="button button-primary bug-chat-send-button" disabled={sending || (!draft.trim() && !attachment) || messages === null}>
+              {sending ? <><span className="bug-chat-send-spinner" />Sending…</> : <>Send message<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 10h13m-5-5 5 5-5 5" /></svg></>}
+            </button>
+          </div>
+        </form>
+      </section>
+    </div>
+  </>
+}
+
+function formatAttachmentSize(size) {
+  if (!Number.isFinite(size) || size <= 0) return 'File'
+  if (size < 1024) return `${size} B`
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`
+  return `${(size / (1024 * 1024)).toFixed(1)} MB`
+}
+
 function AccountMenu({ displayName, role, onProfile, onLogout, sidebar = false }) {
   const [open, setOpen] = useState(false)
   const menu = useRef(null)
@@ -1290,14 +1604,22 @@ function ProfilePage({ session, displayName }) {
   </>
 }
 
-function TaskDetailsModal({ projectId, task, session, activeProject, busy, onClose, onUpdate, onReview, onUploadFile, onDownloadFile }) {
+function TaskDetailsModal({ projectId, task, session, activeProject, busy, onClose, onUpdate, onReview,
+  onReportBug, onResolveBug, onConfirmBug, onOpenBug, onUploadFile, onDownloadFile }) {
   const [files, setFiles] = useState(null)
   const [filesError, setFilesError] = useNotification()
   const [fileBusy, setFileBusy] = useState(false)
   const [fileError, setFileError] = useNotification()
+  const [bugs, setBugs] = useState(null)
+  const [bugsError, setBugsError] = useState('')
+  const [showBugForm, setShowBugForm] = useState(false)
+  const [resolutionBugId, setResolutionBugId] = useState(null)
+  const [confirmBugId, setConfirmBugId] = useState(null)
   const { id, role, token } = session
   const isManager = role === 'Manager'
   const isTeamLead = role === 'TeamLead'
+  const isDeveloper = role === 'Employee'
+  const isQA = role === 'QATester'
   const isEmployee = role === 'Employee' && task.assignedToId === id
   const isAssignedLead = isTeamLead && task.assignedToId === id
   const canWork = activeProject && (isEmployee || isAssignedLead)
@@ -1310,6 +1632,30 @@ function TaskDetailsModal({ projectId, task, session, activeProject, busy, onClo
       .catch((requestError) => { if (active) setFilesError(requestError.message) })
     return () => { active = false }
   }, [projectId, setFilesError, task.id, token])
+
+  const refreshBugs = useCallback(async () => {
+    try {
+      setBugs(await api(`/projects/${projectId}/tasks/${task.id}/bugs`, { token }))
+      setBugsError('')
+    } catch (requestError) {
+      setBugsError(requestError.message)
+    }
+  }, [projectId, task.id, token])
+
+  useEffect(() => {
+    let active = true
+    api(`/projects/${projectId}/tasks/${task.id}/bugs`, { token })
+      .then((rows) => {
+        if (active) {
+          setBugs(rows)
+          setBugsError('')
+        }
+      })
+      .catch((requestError) => {
+        if (active) setBugsError(requestError.message)
+      })
+    return () => { active = false }
+  }, [projectId, task.id, token])
 
   async function uploadFile(event) {
     const file = event.target.files?.[0]
@@ -1355,6 +1701,65 @@ function TaskDetailsModal({ projectId, task, session, activeProject, busy, onClo
         {canWork && task.status === 2 && <button className="button button-primary task-action" disabled={busy} onClick={() => onUpdate(task.id, 4)}>Submit for review</button>}
         {canWork && task.status === 4 && <p className="review-message">{isAssignedLead ? 'Submitted for Project Manager review.' : 'Submitted for review.'}</p>}
         {canReview && <div className="table-actions"><button className="approve-button" disabled={busy} onClick={() => onReview(task.id, { approve: true })}>Approve</button><button className="reject-button" disabled={busy} onClick={() => onReview(task.id, { approve: false })}>Return for changes</button></div>}
+
+        <section className="deliverables-section">
+          <div className="subheading"><h3>Bugs</h3><span>{bugs?.length ?? '…'}</span>{isQA && activeProject && <button className="text-button" disabled={busy} onClick={() => setShowBugForm((current) => !current)}>＋ Report bug</button>}</div>
+          {bugsError && <p className="alert alert-error">{bugsError}</p>}
+          {showBugForm && isQA && <form className="form-stack" onSubmit={async (event) => {
+            event.preventDefault()
+            const values = Object.fromEntries(new FormData(event.currentTarget))
+            const success = await onReportBug(task.id, values)
+            if (success) {
+              event.currentTarget.reset()
+              setShowBugForm(false)
+              await refreshBugs()
+            }
+          }}>
+            <label>Bug title<input name="title" maxLength="200" required /></label>
+            <label>Description<textarea name="description" rows="4" maxLength="5000" required /></label>
+            <FormActions busy={busy} label="Report bug" />
+          </form>}
+          {bugs === null ? <p className="muted-copy">Loading bugs…</p> : bugs.length ? <div className="task-files">{bugs.map((bug) => <article className="task-file bug-row" key={bug.id}>
+            <span className="task-status-dot status-4" />
+            <div className="bug-row-content">
+              <button type="button" className="bug-open-button" onClick={() => onOpenBug(bug)}>
+                <strong>{bug.title}</strong><span>Open conversation <span aria-hidden="true">↗</span></span>
+              </button>
+              <small>{BUG_STATUS[bug.status]} · Reported by {bug.reportedBy}</small>
+              <p className="task-description">{bug.description}</p>
+              {bug.resolution && <p><strong>Resolution:</strong> {bug.resolution}</p>}
+              {bug.qaComment && <p><strong>QA:</strong> {bug.qaComment}</p>}
+            </div>
+            {(isDeveloper || isAssignedLead) && task.assignedToId === id && bug.status !== 3 && <button className="text-button" disabled={busy} onClick={() => setResolutionBugId(resolutionBugId === bug.id ? null : bug.id)}>{bug.status === 2 ? 'Update resolution' : 'Resolve'}</button>}
+            {isQA && bug.status === 2 && <button className="text-button" disabled={busy} onClick={() => setConfirmBugId(confirmBugId === bug.id ? null : bug.id)}>Confirm</button>}
+            {resolutionBugId === bug.id && <form className="form-stack bug-action-form" onSubmit={async (event) => {
+              event.preventDefault()
+              const resolution = new FormData(event.currentTarget).get('resolution')
+              const success = await onResolveBug(task.id, bug.id, { resolution })
+              if (success) {
+                setResolutionBugId(null)
+                await refreshBugs()
+              }
+            }}>
+              <label>Resolution description<textarea name="resolution" defaultValue={bug.resolution || ''} rows="3" maxLength="5000" required /></label>
+              <FormActions busy={busy} label="Submit resolution" />
+            </form>}
+            {confirmBugId === bug.id && <form className="form-stack bug-action-form" onSubmit={async (event) => {
+              event.preventDefault()
+              const form = new FormData(event.currentTarget)
+              const values = { confirm: form.get('decision') === 'confirm', comment: form.get('comment') || null }
+              const success = await onConfirmBug(task.id, bug.id, values)
+              if (success) {
+                setConfirmBugId(null)
+                await refreshBugs()
+              }
+            }}>
+              <label>Decision<select name="decision" required><option value="confirm">Confirm resolved</option><option value="return">Return for changes</option></select></label>
+              <label>QA comment<textarea name="comment" rows="3" maxLength="5000" /></label>
+              <FormActions busy={busy} label="Submit QA decision" />
+            </form>}
+          </article>)}</div> : <p className="muted-copy">No bugs reported for this task.</p>}
+        </section>
 
         <section className="deliverables-section">
           <div className="subheading"><h3>Deliverables</h3><span>{files?.length ?? '…'}</span></div>
