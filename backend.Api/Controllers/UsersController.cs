@@ -21,7 +21,7 @@ public class UsersController(AppDbContext db) : ControllerBase
     // Managers use this list when adding employees to a project
     [HttpGet("employees"), Authorize(Roles = "Admin,Manager")]
     public async Task<IActionResult> Employees() =>
-        Ok(await db.Users.Where(u => u.Role == UserRole.Employee && u.IsActive)
+        Ok(await db.Users.Where(u => (u.Role == UserRole.Employee || u.Role == UserRole.QATester) && u.IsActive)
             .Select(u => new UserDto(u.Id, u.FullName, u.Email, u.Role, u.Designation, u.IsActive))
             .ToListAsync());
 
@@ -45,8 +45,8 @@ public class UsersController(AppDbContext db) : ControllerBase
             return BadRequest("Full name and email are required");
         if (string.IsNullOrWhiteSpace(dto.Password) || dto.Password.Length < 8 || Encoding.UTF8.GetByteCount(dto.Password) > 72)
             return BadRequest("Use at least 8 characters and at most 72 UTF-8 bytes for the password");
-        if (dto.Role is not (UserRole.Manager or UserRole.Employee or UserRole.TeamLead))
-            return BadRequest("New team members must be Employees, Managers, or Team Leads");
+        if (dto.Role is not (UserRole.Manager or UserRole.Employee or UserRole.TeamLead or UserRole.QATester))
+            return BadRequest("New team members must be Developers, QA Testers, Project Managers, or Team Leads");
 
         var email = dto.Email.Trim();
         if (!new EmailAddressAttribute().IsValid(email))
@@ -59,7 +59,7 @@ public class UsersController(AppDbContext db) : ControllerBase
             FullName = dto.FullName.Trim(),
             Email = email,
             Role = dto.Role,
-            Designation = string.IsNullOrWhiteSpace(dto.Designation) ? null : dto.Designation.Trim(),
+            Designation = null,
             PasswordHash = BCrypt.Net.BCrypt.HashPassword(dto.Password)
         };
         db.Users.Add(user);
@@ -80,7 +80,7 @@ public class UsersController(AppDbContext db) : ControllerBase
         if ((dto.Role != UserRole.TeamLead || !dto.IsActive) &&
             await db.Teams.AnyAsync(team => team.TeamLeadId == id))
             return Conflict("Reassign this Team Lead's teams before changing their role or deactivating the account");
-        if (dto.Role != UserRole.Employee &&
+        if (dto.Role != UserRole.Employee && dto.Role != UserRole.QATester &&
             await db.TeamMembers.AnyAsync(member => member.UserId == id))
             return Conflict("Remove this employee from teams before changing their role");
         if (dto.Role != user.Role &&

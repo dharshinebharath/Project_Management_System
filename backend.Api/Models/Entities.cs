@@ -1,8 +1,9 @@
 namespace backend.Api.Models;
 
-public enum UserRole { Admin = 1, Manager = 2, Employee = 3, TeamLead = 4 }
+public enum UserRole { Admin = 1, Manager = 2, Employee = 3, TeamLead = 4, QATester = 5 }
 public enum ProjectStatus { Active = 1, Completed = 2, OnHold = 3 }
 public enum RequestStatus { Pending = 1, Approved = 2, Rejected = 3 }
+public enum DeadlineExtensionStatus { Pending = 1, Approved = 2, Rejected = 3 }
 // Keep Completed at 3 so existing SQL rows marked Done remain completed.
 public enum WorkStatus { Todo = 1, InProgress = 2, Completed = 3, InReview = 4 }
 public enum TaskPriority { Low = 1, Normal = 2, High = 3 }
@@ -26,12 +27,32 @@ public class Project
     public string? Description { get; set; }
     public DateTime StartDate { get; set; }
     public DateTime? EndDate { get; set; }
+    public DateTime? OriginalEndDate { get; set; }
+    public DateTime? CompletedAt { get; set; }
     public ProjectStatus Status { get; set; } = ProjectStatus.Active;
     public int ManagerId { get; set; }
     public User Manager { get; set; } = null!;
     public ICollection<ProjectMember> Members { get; set; } = new List<ProjectMember>();
     public ICollection<Team> Teams { get; set; } = new List<Team>();
     public ICollection<ProjectTask> Tasks { get; set; } = new List<ProjectTask>();
+    public ICollection<ProjectDeadlineExtension> DeadlineExtensions { get; set; } = new List<ProjectDeadlineExtension>();
+}
+
+public class ProjectDeadlineExtension
+{
+    public int Id { get; set; }
+    public int ProjectId { get; set; }
+    public Project Project { get; set; } = null!;
+    public int RequestedById { get; set; }
+    public User RequestedBy { get; set; } = null!;
+    public DateTime OriginalDeadline { get; set; }
+    public DateTime ProposedDeadline { get; set; }
+    public string Reason { get; set; } = "";
+    public DeadlineExtensionStatus Status { get; set; } = DeadlineExtensionStatus.Pending;
+    public DateTime RequestedAt { get; set; } = DateTime.UtcNow;
+    public int? ReviewedById { get; set; }
+    public User? ReviewedBy { get; set; }
+    public DateTime? ReviewedAt { get; set; }
 }
 
 public class ProjectMember

@@ -1,6 +1,6 @@
 # Novac Project Management System
 
-Novac is a role-based project workspace for administrators, project managers, team leads, and employees. It supports project tracking, team management, resource sharing, task assignment, task review, and project activity history.
+Novac is a role-based project workspace for administrators, project managers, team leads, and employees. It supports project tracking, team management, resource sharing, task assignment and review, project activity history, and deadline extension approvals.
 
 ## Stack
 
@@ -41,7 +41,7 @@ Open `http://localhost:5173`. Vite proxies `/api` requests to the local backend.
 
 ### Database migration / SSMS
 
-The additive migrations are `AddTaskReviewAndComments`, `20261126150732_AddTeamsAndNotifications`, and `AddTaskDescription`. The existing database already has the team migration recorded, including Teams, TeamMembers, task/team links and file/task links; the matching migration source is retained so EF does not try to create those tables again. `AddTaskDescription` adds only a nullable description column to ProjectTasks. No existing records or tables are removed or rewritten. Existing task status value `3` remains Completed.
+The additive migrations are `AddTaskReviewAndComments`, `20261126150732_AddTeamsAndNotifications`, `AddTaskDescription`, and `AddProjectDeadlinesAndExtensions`. The existing database already has the team migration recorded, including Teams, TeamMembers, task/team links and file/task links; the matching migration source is retained so EF does not try to create those tables again. `AddTaskDescription` adds a nullable description column to ProjectTasks. `AddProjectDeadlinesAndExtensions` preserves original project deadlines, records completion dates, and adds the deadline extension request history. Existing task status value `3` remains Completed.
 
 For manual review/application in SSMS, back up `NovaProjectDb`, select that database in SSMS, then open and execute [AddTaskReviewAndComments.sql](./AddTaskReviewAndComments.sql) **once**. Alternatively, start the API and let EF Core apply the migration automatically—do not execute the script again after it has already been applied. Verify it appears in `__EFMigrationsHistory` as `20261118150451_AddTaskReviewAndComments`.
 

@@ -21,7 +21,7 @@ public class TeamsController(AppDbContext db, IWebHostEnvironment env) : Control
         var teams = db.Teams.Where(team => team.ProjectId == projectId);
         if (User.IsInRole(nameof(UserRole.TeamLead)))
             teams = teams.Where(team => team.TeamLeadId == User.UserId());
-        else if (User.IsInRole(nameof(UserRole.Employee)))
+        else if (User.IsInRole(nameof(UserRole.Employee)) || User.IsInRole(nameof(UserRole.QATester)))
             teams = teams.Where(team => team.Members.Any(member => member.UserId == User.UserId()));
 
         var result = await ToTeamDtos(teams).ToListAsync();
@@ -37,7 +37,7 @@ public class TeamsController(AppDbContext db, IWebHostEnvironment env) : Control
             teams = teams.Where(team => team.Project.ManagerId == User.UserId());
         else if (User.IsInRole(nameof(UserRole.TeamLead)))
             teams = teams.Where(team => team.TeamLeadId == User.UserId());
-        else if (User.IsInRole(nameof(UserRole.Employee)))
+        else if (User.IsInRole(nameof(UserRole.Employee)) || User.IsInRole(nameof(UserRole.QATester)))
             teams = teams.Where(team => team.Members.Any(member => member.UserId == User.UserId()));
         else if (!User.IsInRole(nameof(UserRole.Admin)))
             return Forbid();
@@ -46,16 +46,20 @@ public class TeamsController(AppDbContext db, IWebHostEnvironment env) : Control
         return Ok(result.OrderBy(team => team.ProjectName).ThenBy(team => team.Name));
     }
 
-    [HttpGet("available-people"), Authorize(Roles = "Manager")]
+    [HttpGet("available-people"), Authorize(Roles = "Manager,TeamLead,Employee,QATester")]
     public async Task<IActionResult> AvailablePeople(int projectId)
     {
         if (!await db.Projects.VisibleTo(User).AnyAsync(project => project.Id == projectId))
             return NotFound();
+        if (!User.IsInRole(nameof(UserRole.Manager)) &&
+            !await db.Teams.AnyAsync(team => team.ProjectId == projectId &&
+                (team.TeamLeadId == User.UserId() || team.Members.Any(member => member.UserId == User.UserId()))))
+            return Ok(Array.Empty<UserDto>());
 
         var busyEmployees = db.EmployeesInOtherActiveProjects(projectId);
         var busyLeads = db.LeadsInOtherActiveProjects(projectId);
         var people = await db.Users.Where(user => user.IsActive &&
-                ((user.Role == UserRole.Employee && !busyEmployees.Contains(user.Id)) ||
+                (((user.Role == UserRole.Employee || user.Role == UserRole.QATester) && !busyEmployees.Contains(user.Id)) ||
                  (user.Role == UserRole.TeamLead && !busyLeads.Contains(user.Id))))
             .OrderBy(user => user.FullName)
             .Select(user => new UserDto(user.Id, user.FullName, user.Email, user.Role, user.Designation, user.IsActive))
@@ -115,11 +119,11 @@ public class TeamsController(AppDbContext db, IWebHostEnvironment env) : Control
         return CreatedAtAction(nameof(GetAll), new { projectId }, new { team.Id });
     }
 
-    [HttpPut("{teamId}"), Authorize(Roles = "Manager"), Consumes("application/json")]
+    [HttpPut("{teamId}"), Authorize(Roles = "Manager,TeamLead,Employee,QATester"), Consumes("application/json")]
     public Task<IActionResult> Update(int projectId, int teamId, TeamUpdateDto dto) =>
         UpdateTeam(projectId, teamId, dto, []);
 
-    [HttpPut("{teamId}"), Authorize(Roles = "Manager"), Consumes("multipart/form-data"), RequestSizeLimit(25_000_000)]
+    [HttpPut("{teamId}"), Authorize(Roles = "Manager,TeamLead,Employee,QATester"), Consumes("multipart/form-data"), RequestSizeLimit(25_000_000)]
     public Task<IActionResult> UpdateWithResources(int projectId, int teamId, [FromForm] string name,
         [FromForm] int teamLeadId, [FromForm] int[] employeeIds, [FromForm] List<IFormFile> resources) =>
         UpdateTeam(projectId, teamId, new TeamUpdateDto(name, teamLeadId, employeeIds), resources);
@@ -135,6 +139,12 @@ public class TeamsController(AppDbContext db, IWebHostEnvironment env) : Control
         var team = await db.Teams.Include(item => item.Members)
             .FirstOrDefaultAsync(item => item.Id == teamId && item.ProjectId == projectId);
         if (team is null) return NotFound();
+        var userId = User.UserId();
+        var isTeamLead = User.IsInRole(nameof(UserRole.TeamLead)) && team.TeamLeadId == userId;
+        var isTeamMember = (User.IsInRole(nameof(UserRole.Employee)) || User.IsInRole(nameof(UserRole.QATester))) &&
+            team.Members.Any(member => member.UserId == userId);
+        if (!User.IsInRole(nameof(UserRole.Manager)) && !isTeamLead && !isTeamMember)
+            return Forbid();
         if (string.IsNullOrWhiteSpace(dto.Name) || dto.Name.Trim().Length > 120)
             return BadRequest("Team name must be between 1 and 120 characters");
         if (!await IsActiveTeamLead(dto.TeamLeadId))
@@ -166,6 +176,20 @@ public class TeamsController(AppDbContext db, IWebHostEnvironment env) : Control
             return Conflict("Finish the current Team Lead's open team tasks before changing the lead");
 
         await AddProjectMembers(projectId, addedIds);
+        var stillAssignedIds = await db.TeamMembers
+            .Where(member => member.Team.ProjectId == projectId &&
+                member.TeamId != teamId && removedIds.Contains(member.UserId))
+            .Select(member => member.UserId)
+            .Distinct()
+            .ToArrayAsync();
+        var releasedIds = removedIds.Except(stillAssignedIds).ToArray();
+        if (releasedIds.Length > 0)
+        {
+            var releasedProjectMembers = await db.ProjectMembers
+                .Where(member => member.ProjectId == projectId && releasedIds.Contains(member.UserId))
+                .ToListAsync();
+            db.ProjectMembers.RemoveRange(releasedProjectMembers);
+        }
         db.TeamMembers.RemoveRange(team.Members.Where(member => !requested.Contains(member.UserId)));
         foreach (var employeeId in addedIds)
             team.Members.Add(new TeamMember { TeamId = teamId, UserId = employeeId });
@@ -231,7 +255,7 @@ public class TeamsController(AppDbContext db, IWebHostEnvironment env) : Control
 
     private async Task<bool> AreActiveEmployees(int[] employeeIds) =>
         await db.Users.CountAsync(user => employeeIds.Contains(user.Id) &&
-            user.Role == UserRole.Employee && user.IsActive) == employeeIds.Length;
+            (user.Role == UserRole.Employee || user.Role == UserRole.QATester) && user.IsActive) == employeeIds.Length;
 
     private async Task AddProjectMembers(int projectId, int[] employeeIds)
     {
@@ -243,7 +267,7 @@ public class TeamsController(AppDbContext db, IWebHostEnvironment env) : Control
 
     private IQueryable<TeamDto> ToTeamDtos(IQueryable<Team> teams)
     {
-        var canSeeResources = !User.IsInRole(nameof(UserRole.Employee));
+        var canSeeResources = !User.IsInRole(nameof(UserRole.Employee)) && !User.IsInRole(nameof(UserRole.QATester));
         return teams.Select(team => new TeamDto(
             team.Id,
             team.ProjectId,

@@ -29,7 +29,8 @@ public class RequestsController(AppDbContext db) : ControllerBase
         if (!await db.Projects.AnyAsync(p => p.Id == dto.ProjectId && p.ManagerId == me &&
                 p.Status == ProjectStatus.Active))
             return Forbid();
-        if (!await db.Users.AnyAsync(u => u.Id == dto.EmployeeId && u.Role == UserRole.Employee && u.IsActive))
+        if (!await db.Users.AnyAsync(u => u.Id == dto.EmployeeId &&
+            (u.Role == UserRole.Employee || u.Role == UserRole.QATester) && u.IsActive))
             return BadRequest("Invalid employee");
         if (await db.ProjectMembers.AnyAsync(m => m.ProjectId == dto.ProjectId && m.UserId == dto.EmployeeId))
             return Conflict("Employee already in this project");
@@ -63,7 +64,7 @@ public class RequestsController(AppDbContext db) : ControllerBase
         if (dto.Approve)
         {
             if (r.Project.Status != ProjectStatus.Active || !r.Employee.IsActive ||
-                r.Employee.Role != UserRole.Employee)
+                (r.Employee.Role != UserRole.Employee && r.Employee.Role != UserRole.QATester))
                 return Conflict("Approval requires an active project and employee");
             if (await db.EmployeesHaveOtherActiveProject(r.ProjectId, [r.EmployeeId]))
                 return Conflict("This employee already belongs to another active project");

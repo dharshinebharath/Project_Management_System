@@ -26,7 +26,7 @@ public class FilesController(AppDbContext db, IWebHostEnvironment env) : Control
                 file.UploadedBy.FullName, file.UploadedAt, file.TaskId)).ToListAsync());
     }
 
-    [HttpPost, Authorize(Roles = "Admin,Manager,TeamLead,Employee"), RequestSizeLimit(25_000_000)]
+    [HttpPost, Authorize(Roles = "Admin,Manager,TeamLead,Employee,QATester"), RequestSizeLimit(25_000_000)]
     public async Task<IActionResult> Upload(int projectId, IFormFile file, [FromForm] int? taskId)
     {
         var isAdmin = User.IsInRole(nameof(UserRole.Admin));
@@ -43,14 +43,16 @@ public class FilesController(AppDbContext db, IWebHostEnvironment env) : Control
             var task = await db.ProjectTasks.Include(item => item.Team)
                 .FirstOrDefaultAsync(item => item.Id == taskId.Value && item.ProjectId == projectId);
             if (task is null) return NotFound("Task not found in this project");
-            if (User.IsInRole(nameof(UserRole.Employee)) && task.AssignedToId != User.UserId())
+            if ((User.IsInRole(nameof(UserRole.Employee)) || User.IsInRole(nameof(UserRole.QATester))) &&
+                task.AssignedToId != User.UserId())
                 return Forbid();
             if (User.IsInRole(nameof(UserRole.TeamLead)) &&
                 task.Team?.TeamLeadId != User.UserId())
                 return Forbid();
             teamId = task.TeamId;
         }
-        else if (User.IsInRole(nameof(UserRole.Employee)) || User.IsInRole(nameof(UserRole.TeamLead)))
+        else if (User.IsInRole(nameof(UserRole.Employee)) || User.IsInRole(nameof(UserRole.QATester)) ||
+                 User.IsInRole(nameof(UserRole.TeamLead)))
         {
             return BadRequest("Select a task to attach this deliverable");
         }
