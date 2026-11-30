@@ -13,6 +13,8 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
     public DbSet<TeamMember> TeamMembers => Set<TeamMember>();
     public DbSet<ProjectTask> ProjectTasks => Set<ProjectTask>();
     public DbSet<TaskComment> TaskComments => Set<TaskComment>();
+    public DbSet<TaskBug> TaskBugs => Set<TaskBug>();
+    public DbSet<BugMessage> BugMessages => Set<BugMessage>();
     public DbSet<ProjectHistory> History => Set<ProjectHistory>();
     public DbSet<ProjectFile> Files => Set<ProjectFile>();
     public DbSet<TeamRequest> Requests => Set<TeamRequest>();
@@ -77,5 +79,35 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             .WithMany(t => t.Comments)
             .HasForeignKey(c => c.TaskId)
             .OnDelete(DeleteBehavior.Cascade);
+        b.Entity<TaskBug>()
+            .HasOne(bug => bug.Task)
+            .WithMany()
+            .HasForeignKey(bug => bug.TaskId)
+            .OnDelete(DeleteBehavior.Cascade);
+        b.Entity<TaskBug>()
+            .HasOne(bug => bug.ReportedBy)
+            .WithMany()
+            .HasForeignKey(bug => bug.ReportedById)
+            .OnDelete(DeleteBehavior.Restrict);
+        b.Entity<TaskBug>()
+            .HasOne(bug => bug.ResolvedBy)
+            .WithMany()
+            .HasForeignKey(bug => bug.ResolvedById)
+            .OnDelete(DeleteBehavior.Restrict);
+        b.Entity<TaskBug>()
+            .HasOne(bug => bug.ConfirmedBy)
+            .WithMany()
+            .HasForeignKey(bug => bug.ConfirmedById)
+            .OnDelete(DeleteBehavior.Restrict);
+        b.Entity<BugMessage>()
+            .HasOne(message => message.Bug)
+            .WithMany(bug => bug.Messages)
+            .HasForeignKey(message => message.BugId)
+            .OnDelete(DeleteBehavior.Cascade);
+        b.Entity<BugMessage>()
+            .HasOne(message => message.Author)
+            .WithMany()
+            .HasForeignKey(message => message.AuthorId)
+            .OnDelete(DeleteBehavior.Restrict);
     }
 }

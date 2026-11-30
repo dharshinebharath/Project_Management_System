@@ -9,8 +9,10 @@ using backend.Api.Models;
 namespace backend.Api.Controllers;
 
 [ApiController, Route("api/projects/{projectId}/tasks"), Authorize]
-public class TasksController(AppDbContext db) : ControllerBase
+public class TasksController(AppDbContext db, IWebHostEnvironment env) : ControllerBase
 {
+    private string UploadFolder => Path.Combine(env.ContentRootPath, "Uploads");
+
     [HttpGet]
     public async Task<IActionResult> GetAll(int projectId)
     {
@@ -159,4 +161,277 @@ public class TasksController(AppDbContext db) : ControllerBase
         await db.SaveChangesAsync();
         return NoContent();
     }
+
+    [HttpGet("{taskId}/bugs")]
+    public async Task<IActionResult> GetBugs(int projectId, int taskId)
+    {
+        var task = await db.ProjectTasks.FirstOrDefaultAsync(t =>
+            t.Id == taskId && t.ProjectId == projectId);
+        if (task is null || !await db.Projects.VisibleTo(User).AnyAsync(p => p.Id == projectId))
+            return NotFound();
+        if (User.IsInRole(nameof(UserRole.Employee)) && task.AssignedToId != User.UserId())
+            return Forbid();
+        if (User.IsInRole(nameof(UserRole.QATester)) &&
+            !await db.ProjectMembers.AnyAsync(m => m.ProjectId == projectId && m.UserId == User.UserId()))
+            return Forbid();
+
+        var bugs = await db.TaskBugs
+            .Where(bug => bug.TaskId == taskId)
+            .OrderByDescending(bug => bug.ReportedAt)
+            .Select(bug => new BugDto(
+                bug.Id, bug.TaskId, bug.Title, bug.Description, bug.Status,
+                bug.ReportedById, bug.ReportedBy.FullName, bug.ReportedAt,
+                bug.ResolvedById, bug.ResolvedBy != null ? bug.ResolvedBy.FullName : null,
+                bug.Resolution, bug.ResolvedAt,
+                bug.ConfirmedById, bug.ConfirmedBy != null ? bug.ConfirmedBy.FullName : null,
+                bug.QAComment, bug.ConfirmedAt))
+            .ToListAsync();
+        return Ok(bugs);
+    }
+
+    [HttpGet("~/api/qa/bugs"), Authorize(Roles = "QATester")]
+    public async Task<IActionResult> GetQaBugList()
+    {
+        var userId = User.UserId();
+        var visibleProjects = db.Projects.VisibleTo(User).Select(project => project.Id);
+        var memberProjects = db.ProjectMembers
+            .Where(member => member.UserId == userId && visibleProjects.Contains(member.ProjectId))
+            .Select(member => member.ProjectId);
+
+        var bugs = await db.TaskBugs
+            .Where(bug => memberProjects.Contains(bug.Task.ProjectId))
+            .OrderBy(bug => bug.Task.Project.Name)
+            .ThenBy(bug => bug.Task.Title)
+            .ThenByDescending(bug => bug.ReportedAt)
+            .Select(bug => new QaBugListDto(
+                bug.Id, bug.Task.ProjectId, bug.Task.Project.Name, bug.TaskId, bug.Task.Title,
+                bug.Task.AssignedTo == null ? null : bug.Task.AssignedTo.FullName,
+                bug.Title, bug.Description, bug.Status, bug.ReportedBy.FullName, bug.ReportedAt,
+                bug.Resolution, bug.ResolvedAt, bug.QAComment, bug.ConfirmedAt))
+            .ToListAsync();
+        return Ok(bugs);
+    }
+
+    [HttpPost("{taskId}/bugs"), Authorize(Roles = "QATester")]
+    public async Task<IActionResult> ReportBug(int projectId, int taskId, BugCreateDto dto)
+    {
+        var task = await db.ProjectTasks.FirstOrDefaultAsync(t =>
+            t.Id == taskId && t.ProjectId == projectId);
+        if (task is null) return NotFound();
+        if (!await db.Projects.VisibleTo(User).AnyAsync(p => p.Id == projectId && p.Status == ProjectStatus.Active))
+            return NotFound();
+        if (!await db.ProjectMembers.AnyAsync(member =>
+                member.ProjectId == projectId && member.UserId == User.UserId()))
+            return Forbid();
+        if (string.IsNullOrWhiteSpace(dto.Title) || string.IsNullOrWhiteSpace(dto.Description))
+            return BadRequest("Bug title and description are required");
+        if (dto.Title.Trim().Length > 200 || dto.Description.Trim().Length > 5000)
+            return BadRequest("Bug title must be 200 characters or fewer and description 5000 or fewer");
+
+        var bug = new TaskBug
+        {
+            TaskId = taskId,
+            Title = dto.Title.Trim(),
+            Description = dto.Description.Trim(),
+            ReportedById = User.UserId()
+        };
+        db.TaskBugs.Add(bug);
+        db.History.Add(new ProjectHistory
+        {
+            ProjectId = projectId,
+            TeamId = task.TeamId,
+            PerformedById = User.UserId(),
+            Action = $"Bug '{bug.Title}' reported on task '{task.Title}'"
+        });
+        await db.SaveChangesAsync();
+        return Ok(new { bug.Id });
+    }
+
+    [HttpPut("{taskId}/bugs/{bugId}/resolve"), Authorize(Roles = "Employee,TeamLead")]
+    public async Task<IActionResult> ResolveBug(int projectId, int taskId, int bugId, BugResolveDto dto)
+    {
+        var task = await db.ProjectTasks.FirstOrDefaultAsync(t =>
+            t.Id == taskId && t.ProjectId == projectId);
+        if (task is null || task.AssignedToId != User.UserId()) return Forbid();
+        var bug = await db.TaskBugs.FirstOrDefaultAsync(item => item.Id == bugId && item.TaskId == taskId);
+        if (bug is null) return NotFound();
+        if (bug.Status == BugStatus.Confirmed) return Conflict("Confirmed bugs cannot be changed");
+        if (string.IsNullOrWhiteSpace(dto.Resolution) || dto.Resolution.Trim().Length > 5000)
+            return BadRequest("Resolution details are required and must be 5000 characters or fewer");
+
+        bug.Status = BugStatus.Resolved;
+        bug.Resolution = dto.Resolution.Trim();
+        bug.ResolvedById = User.UserId();
+        bug.ResolvedAt = DateTime.UtcNow;
+        bug.ConfirmedById = null;
+        bug.ConfirmedAt = null;
+        bug.QAComment = null;
+        db.History.Add(new ProjectHistory
+        {
+            ProjectId = projectId,
+            TeamId = task.TeamId,
+            PerformedById = User.UserId(),
+            Action = $"Bug '{bug.Title}' resolved on task '{task.Title}'"
+        });
+        await db.SaveChangesAsync();
+        return NoContent();
+    }
+
+    [HttpPut("{taskId}/bugs/{bugId}/confirm"), Authorize(Roles = "QATester")]
+    public async Task<IActionResult> ConfirmBug(int projectId, int taskId, int bugId, BugConfirmDto dto)
+    {
+        var task = await db.ProjectTasks.FirstOrDefaultAsync(t =>
+            t.Id == taskId && t.ProjectId == projectId);
+        if (task is null) return NotFound();
+        if (!await db.ProjectMembers.AnyAsync(member =>
+                member.ProjectId == projectId && member.UserId == User.UserId()))
+            return Forbid();
+        var bug = await db.TaskBugs.FirstOrDefaultAsync(item => item.Id == bugId && item.TaskId == taskId);
+        if (bug is null) return NotFound();
+        if (bug.Status != BugStatus.Resolved)
+            return Conflict("Only resolved bugs can be confirmed or returned");
+
+        if (dto.Confirm)
+        {
+            bug.Status = BugStatus.Confirmed;
+            bug.ConfirmedById = User.UserId();
+            bug.ConfirmedAt = DateTime.UtcNow;
+            bug.QAComment = string.IsNullOrWhiteSpace(dto.Comment) ? null : dto.Comment.Trim();
+        }
+        else
+        {
+            bug.Status = BugStatus.Open;
+            bug.ResolvedById = null;
+            bug.ResolvedAt = null;
+            bug.Resolution = null;
+            bug.ConfirmedById = null;
+            bug.ConfirmedAt = null;
+            bug.QAComment = string.IsNullOrWhiteSpace(dto.Comment) ? "Returned by QA for further work" : dto.Comment.Trim();
+        }
+        db.History.Add(new ProjectHistory
+        {
+            ProjectId = projectId,
+            TeamId = task.TeamId,
+            PerformedById = User.UserId(),
+            Action = $"Bug '{bug.Title}' { (dto.Confirm ? "confirmed resolved" : "returned for changes") }"
+        });
+        await db.SaveChangesAsync();
+        return NoContent();
+    }
+
+    [HttpGet("{taskId}/bugs/{bugId}/messages"), Authorize(Roles = "Employee,QATester")]
+    public async Task<IActionResult> GetBugMessages(int projectId, int taskId, int bugId)
+    {
+        var bug = await db.TaskBugs
+            .Include(item => item.Task)
+            .FirstOrDefaultAsync(item => item.Id == bugId && item.TaskId == taskId &&
+                item.Task.ProjectId == projectId);
+        if (bug is null) return NotFound();
+        if (!CanAccessBugConversation(bug)) return Forbid();
+        if (User.IsInRole(nameof(UserRole.QATester)) &&
+            !await db.ProjectMembers.AnyAsync(member =>
+                member.ProjectId == projectId && member.UserId == User.UserId()))
+            return Forbid();
+
+        var messages = await db.BugMessages
+            .Where(message => message.BugId == bugId)
+            .OrderBy(message => message.CreatedAt)
+            .ThenBy(message => message.Id)
+            .Select(message => new BugMessageDto(
+                message.Id, message.BugId, message.AuthorId, message.Author.FullName,
+                message.Author.Role, message.Content, message.AttachmentFileName,
+                message.AttachmentSize, message.CreatedAt))
+            .ToListAsync();
+        return Ok(messages);
+    }
+
+    [HttpPost("{taskId}/bugs/{bugId}/messages"), Authorize(Roles = "Employee,QATester"), RequestSizeLimit(25_000_000)]
+    public async Task<IActionResult> AddBugMessage(
+        int projectId, int taskId, int bugId, [FromForm] string? content, [FromForm] IFormFile? file)
+    {
+        var bug = await db.TaskBugs
+            .Include(item => item.Task)
+            .FirstOrDefaultAsync(item => item.Id == bugId && item.TaskId == taskId &&
+                item.Task.ProjectId == projectId);
+        if (bug is null) return NotFound();
+        if (!CanAccessBugConversation(bug)) return Forbid();
+        var userId = User.UserId();
+        if (User.IsInRole(nameof(UserRole.QATester)) &&
+            !await db.ProjectMembers.AnyAsync(member => member.ProjectId == projectId && member.UserId == userId))
+            return Forbid();
+
+        content = content?.Trim();
+        if (string.IsNullOrWhiteSpace(content) && file is null)
+            return BadRequest("Enter a message or attach a file");
+        if (content?.Length > 5000)
+            return BadRequest("Message content must be 5000 characters or fewer");
+        if (file is not null && file.Length == 0)
+            return BadRequest("Attached file is empty");
+        if (file is not null && file.Length > 20_000_000)
+            return BadRequest("Attached file must be 20 MB or smaller");
+
+        var attachmentFileName = file is null ? null : Path.GetFileName(file.FileName);
+        if (file is not null && string.IsNullOrWhiteSpace(attachmentFileName))
+            return BadRequest("Attached file name is invalid");
+
+        var author = await db.Users
+            .Where(user => user.Id == userId && user.IsActive)
+            .Select(user => new { user.FullName, user.Role })
+            .SingleOrDefaultAsync();
+        if (author is null) return Forbid();
+
+        var message = new BugMessage
+        {
+            BugId = bugId,
+            AuthorId = userId,
+            Content = content ?? "",
+            AttachmentFileName = attachmentFileName,
+            AttachmentStoredName = file is null ? null : Guid.NewGuid().ToString("N"),
+            AttachmentSize = file?.Length,
+        };
+
+        if (file is not null)
+        {
+            Directory.CreateDirectory(UploadFolder);
+            await using var stream = System.IO.File.Create(Path.Combine(UploadFolder, message.AttachmentStoredName!));
+            await file.CopyToAsync(stream);
+        }
+
+        db.BugMessages.Add(message);
+        await db.SaveChangesAsync();
+
+        return Ok(new BugMessageDto(
+            message.Id, message.BugId, message.AuthorId, author.FullName, author.Role,
+            message.Content, message.AttachmentFileName, message.AttachmentSize, message.CreatedAt));
+    }
+
+    [HttpGet("{taskId}/bugs/{bugId}/messages/{messageId}/attachment"), Authorize(Roles = "Employee,QATester")]
+    public async Task<IActionResult> DownloadBugMessageAttachment(
+        int projectId, int taskId, int bugId, int messageId)
+    {
+        var bug = await db.TaskBugs
+            .Include(item => item.Task)
+            .FirstOrDefaultAsync(item => item.Id == bugId && item.TaskId == taskId &&
+                item.Task.ProjectId == projectId);
+        if (bug is null) return NotFound();
+        if (!CanAccessBugConversation(bug)) return Forbid();
+        if (User.IsInRole(nameof(UserRole.QATester)) &&
+            !await db.ProjectMembers.AnyAsync(member =>
+                member.ProjectId == projectId && member.UserId == User.UserId()))
+            return Forbid();
+
+        var message = await db.BugMessages.FirstOrDefaultAsync(item =>
+            item.Id == messageId && item.BugId == bugId);
+        if (message?.AttachmentStoredName is null || message.AttachmentFileName is null)
+            return NotFound();
+
+        var path = Path.Combine(UploadFolder, message.AttachmentStoredName);
+        return System.IO.File.Exists(path)
+            ? PhysicalFile(path, "application/octet-stream", message.AttachmentFileName)
+            : NotFound();
+    }
+
+    private bool CanAccessBugConversation(TaskBug bug) =>
+        (User.IsInRole(nameof(UserRole.Employee)) && bug.Task.AssignedToId == User.UserId()) ||
+        (User.IsInRole(nameof(UserRole.QATester)) && bug.ReportedById == User.UserId());
 }

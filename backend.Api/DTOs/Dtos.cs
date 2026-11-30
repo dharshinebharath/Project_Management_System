@@ -36,6 +36,19 @@ public record TaskCreateDto(string Title, int? AssignedToId, DateTime? DueDate =
                             string? Description = null, DateOnly? StartDate = null);
 public record TaskStatusDto(WorkStatus Status);
 public record TaskReviewDto(bool Approve);
+public record BugCreateDto(string Title, string Description);
+public record BugResolveDto(string Resolution);
+public record BugConfirmDto(bool Confirm, string? Comment);
+public record BugMessageDto(int Id, int BugId, int AuthorId, string AuthorName, UserRole AuthorRole,
+                            string Content, string? AttachmentFileName, long? AttachmentSize, DateTime CreatedAt);
+public record BugDto(int Id, int TaskId, string Title, string Description, BugStatus Status,
+                     int ReportedById, string ReportedBy, DateTime ReportedAt,
+                     int? ResolvedById, string? ResolvedBy, string? Resolution, DateTime? ResolvedAt,
+                     int? ConfirmedById, string? ConfirmedBy, string? QAComment, DateTime? ConfirmedAt);
+public record QaBugListDto(int Id, int ProjectId, string ProjectName, int TaskId, string TaskTitle,
+                           string? AssignedToName, string Title, string Description, BugStatus Status,
+                           string ReportedBy, DateTime ReportedAt, string? Resolution, DateTime? ResolvedAt,
+                           string? QAComment, DateTime? ConfirmedAt);
 public record TaskDto(int Id, string Title, int? AssignedToId, string? AssignedToName, WorkStatus Status,
                       DateTime? DueDate, TaskPriority Priority, DateTime? ReviewedAt,
                       int? TeamId = null, string? TeamName = null, string? Description = null,
