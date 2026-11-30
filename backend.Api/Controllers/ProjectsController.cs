@@ -22,10 +22,12 @@ public class ProjectsController(AppDbContext db) : ControllerBase
         var userId = User.UserId();
         var isTeamLead = User.IsInRole(nameof(UserRole.TeamLead));
         var isEmployee = User.IsInRole(nameof(UserRole.Employee)) || User.IsInRole(nameof(UserRole.QATester));
+        var isAdmin = User.IsInRole(nameof(UserRole.Admin));
+        var roster = db.ProjectRoster();
 
         var list = await q.OrderByDescending(p => p.StartDate).Select(p => new ProjectListDto(
             p.Id, p.Name, p.Status, p.StartDate, p.EndDate, p.OriginalEndDate, p.CompletedAt, p.Manager.FullName,
-            isTeamLead
+            isAdmin ? roster.Count(member => member.ProjectId == p.Id) : isTeamLead
                 ? p.Teams.Where(team => team.TeamLeadId == userId)
                     .SelectMany(team => team.Members).Select(member => member.UserId).Distinct().Count()
                 : p.Members.Count,
@@ -47,9 +49,19 @@ public class ProjectsController(AppDbContext db) : ControllerBase
             x.Members.Where(m => !isTeamLead || x.Teams.Any(t => t.TeamLeadId == userId &&
                     t.Members.Any(tm => tm.UserId == m.UserId)))
                 .Select(m => new MemberDto(m.UserId, m.User.FullName, m.User.Email,
-                    m.User.Designation, m.JoinedAt)).ToList()
+                    m.User.Designation, m.JoinedAt, m.User.Role)).ToList()
         )).FirstOrDefaultAsync();
-        return p is null ? NotFound() : Ok(p);
+        if (p is null) return NotFound();
+        if (!User.IsInRole(nameof(UserRole.Admin))) return Ok(p);
+
+        var members = await (from entry in db.ProjectRoster()
+            where entry.ProjectId == id
+            join user in db.Users on entry.UserId equals user.Id
+            orderby user.Role, user.FullName, user.Id
+            select new MemberDto(user.Id, user.FullName, user.Email, user.Designation,
+                db.ProjectMembers.Where(member => member.ProjectId == id && member.UserId == user.Id)
+                    .Select(member => (DateTime?)member.JoinedAt).FirstOrDefault(), user.Role)).ToListAsync();
+        return Ok(p with { Members = members });
     }
 
     [HttpGet("{id}/history"), Authorize(Roles = "Admin,Manager,TeamLead,Employee,QATester")]
@@ -119,9 +131,9 @@ public class ProjectsController(AppDbContext db) : ControllerBase
                 .ToArrayAsync();
             var leads = await db.Teams.Where(team => team.ProjectId == id)
                 .Select(team => team.TeamLeadId).Distinct().ToArrayAsync();
-            if (await db.EmployeesHaveOtherActiveProject(id, employees) ||
+            if (await db.EmployeesHaveOtherOpenProject(id, employees) ||
                 await db.LeadsHaveOtherActiveProject(id, leads))
-                return Conflict("An employee or Team Lead already belongs to another active project");
+                return Conflict("An employee or Team Lead already belongs to another open project");
         }
         if (p.Status != dto.Status) Log(id, $"Status changed: {p.Status} → {dto.Status}");
         if (p.Status != ProjectStatus.Completed && dto.Status == ProjectStatus.Completed)
@@ -161,8 +173,8 @@ public class ProjectsController(AppDbContext db) : ControllerBase
             u.Id == dto.UserId &&
             (u.Role == UserRole.Employee || u.Role == UserRole.QATester) && u.IsActive);
         if (emp is null) return NotFound("Active employee not found");
-        if (await db.EmployeesHaveOtherActiveProject(id, [emp.Id]))
-            return Conflict("This employee already belongs to another active project");
+        if (await db.EmployeesHaveOtherOpenProject(id, [emp.Id]))
+            return Conflict("This employee already belongs to another open project");
         db.ProjectMembers.Add(new ProjectMember { ProjectId = id, UserId = dto.UserId });
         Log(id, $"{emp.FullName} added to the project");
         await db.SaveChangesAsync();
@@ -195,8 +207,8 @@ public class ProjectsController(AppDbContext db) : ControllerBase
         var newMembers = employees.Where(employee => !existing.Contains(employee.Id)).ToList();
         if (newMembers.Count == 0)
             return Conflict("All selected employees are already in this project");
-        if (await db.EmployeesHaveOtherActiveProject(id, newMembers.Select(employee => employee.Id).ToArray()))
-            return Conflict("A selected employee already belongs to another active project");
+        if (await db.EmployeesHaveOtherOpenProject(id, newMembers.Select(employee => employee.Id).ToArray()))
+            return Conflict("A selected employee already belongs to another open project");
 
         db.ProjectMembers.AddRange(newMembers.Select(employee =>
             new ProjectMember { ProjectId = id, UserId = employee.Id }));
@@ -220,6 +232,9 @@ public class ProjectsController(AppDbContext db) : ControllerBase
         if (await db.ProjectTasks.AnyAsync(task => task.ProjectId == id &&
                 task.AssignedToId == userId && task.Status != WorkStatus.Completed))
             return Conflict("Reassign the employee's active tasks before removing them");
+        if (await db.ProjectTasks.AnyAsync(task => task.ProjectId == id && task.QaTesterId == userId &&
+                (task.Status == WorkStatus.QaTesting || task.Status == WorkStatus.QaChanges)))
+            return Conflict("Finish active QA testing before removing the assigned tester from the project.");
         var teamMembers = await db.TeamMembers.Where(member =>
             member.Team.ProjectId == id && member.UserId == userId).ToListAsync();
         db.TeamMembers.RemoveRange(teamMembers);

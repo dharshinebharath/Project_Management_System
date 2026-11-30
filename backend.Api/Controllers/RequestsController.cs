@@ -66,8 +66,8 @@ public class RequestsController(AppDbContext db) : ControllerBase
             if (r.Project.Status != ProjectStatus.Active || !r.Employee.IsActive ||
                 (r.Employee.Role != UserRole.Employee && r.Employee.Role != UserRole.QATester))
                 return Conflict("Approval requires an active project and employee");
-            if (await db.EmployeesHaveOtherActiveProject(r.ProjectId, [r.EmployeeId]))
-                return Conflict("This employee already belongs to another active project");
+            if (await db.EmployeesHaveOtherOpenProject(r.ProjectId, [r.EmployeeId]))
+                return Conflict("This employee already belongs to another open project");
             if (await db.ProjectMembers.AnyAsync(member => member.ProjectId == r.ProjectId &&
                     member.UserId == r.EmployeeId))
                 return Conflict("Employee already in this project");

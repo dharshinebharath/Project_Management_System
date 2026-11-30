@@ -288,6 +288,15 @@ namespace backend.Api.Migrations
                     b.Property<int>("ProjectId")
                         .HasColumnType("int");
 
+                    b.Property<DateTime?>("QaPassedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int?>("QaTesterId")
+                        .HasColumnType("int");
+
+                    b.Property<bool>("RequiresQa")
+                        .HasColumnType("bit");
+
                     b.Property<DateTime?>("ReviewedAt")
                         .HasColumnType("datetime2");
 
@@ -315,11 +324,39 @@ namespace backend.Api.Migrations
 
                     b.HasIndex("ProjectId");
 
+                    b.HasIndex("QaTesterId");
+
                     b.HasIndex("ReviewedById");
 
                     b.HasIndex("TeamId");
 
                     b.ToTable("ProjectTasks");
+                });
+
+            modelBuilder.Entity("backend.Api.Models.TaskAttachment", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<byte[]>("Data")
+                        .IsRequired()
+                        .HasColumnType("varbinary(max)");
+
+                    b.Property<string>("FileName")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int>("TaskCommentId")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TaskCommentId");
+
+                    b.ToTable("TaskAttachments");
                 });
 
             modelBuilder.Entity("backend.Api.Models.TaskBug", b =>
@@ -330,6 +367,9 @@ namespace backend.Api.Migrations
 
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
 
+                    b.Property<string>("ActualResult")
+                        .HasColumnType("nvarchar(max)");
+
                     b.Property<DateTime?>("ConfirmedAt")
                         .HasColumnType("datetime2");
 
@@ -338,6 +378,9 @@ namespace backend.Api.Migrations
 
                     b.Property<string>("Description")
                         .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("ExpectedResult")
                         .HasColumnType("nvarchar(max)");
 
                     b.Property<string>("QAComment")
@@ -358,8 +401,14 @@ namespace backend.Api.Migrations
                     b.Property<int?>("ResolvedById")
                         .HasColumnType("int");
 
+                    b.Property<string>("Severity")
+                        .HasColumnType("nvarchar(max)");
+
                     b.Property<int>("Status")
                         .HasColumnType("int");
+
+                    b.Property<string>("StepsToReproduce")
+                        .HasColumnType("nvarchar(max)");
 
                     b.Property<int>("TaskId")
                         .HasColumnType("int");
@@ -398,6 +447,12 @@ namespace backend.Api.Migrations
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("nvarchar(max)")
+                        .HasDefaultValue("message");
 
                     b.Property<int>("TaskId")
                         .HasColumnType("int");
@@ -534,6 +589,44 @@ namespace backend.Api.Migrations
                         .IsUnique();
 
                     b.ToTable("Users");
+                });
+
+            modelBuilder.Entity("backend.Api.Models.UserNotification", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("Message")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<int>("ProjectId")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime?>("ReadAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int?>("TaskId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId", "ReadAt", "Id");
+
+                    b.ToTable("WorkflowNotifications");
                 });
 
             modelBuilder.Entity("backend.Api.Models.BugMessage", b =>
@@ -688,6 +781,11 @@ namespace backend.Api.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
+                    b.HasOne("backend.Api.Models.User", "QaTester")
+                        .WithMany()
+                        .HasForeignKey("QaTesterId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("backend.Api.Models.User", "ReviewedBy")
                         .WithMany()
                         .HasForeignKey("ReviewedById")
@@ -704,9 +802,20 @@ namespace backend.Api.Migrations
 
                     b.Navigation("Project");
 
+                    b.Navigation("QaTester");
+
                     b.Navigation("ReviewedBy");
 
                     b.Navigation("Team");
+                });
+
+            modelBuilder.Entity("backend.Api.Models.TaskAttachment", b =>
+                {
+                    b.HasOne("backend.Api.Models.TaskComment", null)
+                        .WithMany("Attachments")
+                        .HasForeignKey("TaskCommentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("backend.Api.Models.TaskBug", b =>
@@ -826,6 +935,17 @@ namespace backend.Api.Migrations
                     b.Navigation("RequestedBy");
                 });
 
+            modelBuilder.Entity("backend.Api.Models.UserNotification", b =>
+                {
+                    b.HasOne("backend.Api.Models.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
+                });
+
             modelBuilder.Entity("backend.Api.Models.Project", b =>
                 {
                     b.Navigation("DeadlineExtensions");
@@ -845,6 +965,11 @@ namespace backend.Api.Migrations
             modelBuilder.Entity("backend.Api.Models.TaskBug", b =>
                 {
                     b.Navigation("Messages");
+                });
+
+            modelBuilder.Entity("backend.Api.Models.TaskComment", b =>
+                {
+                    b.Navigation("Attachments");
                 });
 
             modelBuilder.Entity("backend.Api.Models.Team", b =>

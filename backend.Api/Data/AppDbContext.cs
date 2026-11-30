@@ -13,6 +13,8 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
     public DbSet<TeamMember> TeamMembers => Set<TeamMember>();
     public DbSet<ProjectTask> ProjectTasks => Set<ProjectTask>();
     public DbSet<TaskComment> TaskComments => Set<TaskComment>();
+    public DbSet<TaskAttachment> TaskAttachments => Set<TaskAttachment>();
+    public DbSet<UserNotification> Notifications => Set<UserNotification>();
     public DbSet<TaskBug> TaskBugs => Set<TaskBug>();
     public DbSet<BugMessage> BugMessages => Set<BugMessage>();
     public DbSet<ProjectHistory> History => Set<ProjectHistory>();
@@ -79,6 +81,15 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             .WithMany(t => t.Comments)
             .HasForeignKey(c => c.TaskId)
             .OnDelete(DeleteBehavior.Cascade);
+        b.Entity<TaskComment>().Property(c => c.Kind).HasDefaultValue("message");
+        b.Entity<TaskComment>().HasMany(c => c.Attachments).WithOne()
+            .HasForeignKey(a => a.TaskCommentId).OnDelete(DeleteBehavior.Cascade);
+        b.Entity<ProjectTask>().HasOne(t => t.QaTester).WithMany()
+            .HasForeignKey(t => t.QaTesterId).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<UserNotification>().ToTable("WorkflowNotifications");
+        b.Entity<UserNotification>().HasOne(n => n.User).WithMany()
+            .HasForeignKey(n => n.UserId).OnDelete(DeleteBehavior.Cascade);
+        b.Entity<UserNotification>().HasIndex(n => new { n.UserId, n.ReadAt, n.Id });
         b.Entity<TaskBug>()
             .HasOne(bug => bug.Task)
             .WithMany()

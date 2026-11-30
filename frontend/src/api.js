@@ -20,8 +20,15 @@ export async function api(path, { token, ...options } = {}) {
     throw error
   }
   if (!response.ok) {
-    const message = (await response.text()) || `Request failed (${response.status})`
-    throw new Error(message)
+    let message
+    if (response.headers.get('content-type')?.includes('json')) {
+      const problem = await response.json().catch(() => null)
+      message = typeof problem === 'string' ? problem :
+        Object.values(problem?.errors || {}).flat().join(' ') || problem?.detail || problem?.title
+    } else {
+      message = await response.text()
+    }
+    throw new Error(message || `Request failed (${response.status})`)
   }
   if (response.status === 204) return null
 
@@ -31,6 +38,13 @@ export async function api(path, { token, ...options } = {}) {
 
 export function jsonBody(value) {
   return JSON.stringify(value)
+}
+
+export function formWithAttachments(form) {
+  const data = new FormData(form)
+  if (data.getAll('attachments').some((file) => file.size > 0 || file.name)) return data
+  data.delete('attachments')
+  return Object.fromEntries(data)
 }
 
 export async function downloadFile(path, token, fileName) {

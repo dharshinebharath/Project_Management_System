@@ -5,7 +5,7 @@ public enum ProjectStatus { Active = 1, Completed = 2, OnHold = 3 }
 public enum RequestStatus { Pending = 1, Approved = 2, Rejected = 3 }
 public enum DeadlineExtensionStatus { Pending = 1, Approved = 2, Rejected = 3 }
 // Keep Completed at 3 so existing SQL rows marked Done remain completed.
-public enum WorkStatus { Todo = 1, InProgress = 2, Completed = 3, InReview = 4 }
+public enum WorkStatus { Todo = 1, InProgress = 2, Completed = 3, InReview = 4, QaTesting = 5, QaChanges = 6, FinalReview = 7, Correction = 8 }
 public enum TaskPriority { Low = 1, Normal = 2, High = 3 }
 public enum BugStatus { Open = 1, Resolved = 2, Confirmed = 3 }
 
@@ -108,6 +108,10 @@ public class ProjectTask
     public int? ReviewedById { get; set; }
     public User? ReviewedBy { get; set; }
     public DateTime? ReviewedAt { get; set; }
+    public bool RequiresQa { get; set; }
+    public int? QaTesterId { get; set; }
+    public User? QaTester { get; set; }
+    public DateTime? QaPassedAt { get; set; }
     public ICollection<TaskComment> Comments { get; set; } = new List<TaskComment>();
 }
 
@@ -119,7 +123,30 @@ public class TaskComment
     public int AuthorId { get; set; }
     public User Author { get; set; } = null!;
     public string Content { get; set; } = "";
+    public string Kind { get; set; } = "message";
+    public List<TaskAttachment> Attachments { get; set; } = [];
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+}
+
+public class TaskAttachment
+{
+    public int Id { get; set; }
+    public int TaskCommentId { get; set; }
+    public string FileName { get; set; } = "";
+    public byte[] Data { get; set; } = [];
+}
+
+public class UserNotification
+{
+    public int Id { get; set; }
+    public int UserId { get; set; }
+    public User User { get; set; } = null!;
+    public int ProjectId { get; set; }
+    public int? TaskId { get; set; }
+    public string Kind { get; set; } = "";
+    public string Message { get; set; } = "";
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime? ReadAt { get; set; }
 }
 
 public class TaskBug
@@ -129,6 +156,10 @@ public class TaskBug
     public ProjectTask Task { get; set; } = null!;
     public string Title { get; set; } = "";
     public string Description { get; set; } = "";
+    public string? Severity { get; set; }
+    public string? StepsToReproduce { get; set; }
+    public string? ExpectedResult { get; set; }
+    public string? ActualResult { get; set; }
     public BugStatus Status { get; set; } = BugStatus.Open;
     public int ReportedById { get; set; }
     public User ReportedBy { get; set; } = null!;
