@@ -1,5 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { AnimatePresence, motion } from 'motion/react'
 import { api, downloadFile, jsonBody } from './api'
+import GlareHover from './components/GlareHover'
 import './App.css'
 
 const PROJECT_STATUS = { 1: 'Active', 2: 'Completed', 3: 'On hold' }
@@ -16,6 +18,15 @@ const ActionFeedback = createContext(null)
 const NOTIFICATION_DURATION_MS = 4500
 const TEAM_ACTIVITY_REFRESH_MS = 10000
 const BUG_CHAT_REFRESH_MS = 5000
+const pageEase = [0.22, 1, 0.36, 1]
+const gridVariants = {
+  hidden: {},
+  visible: { transition: { staggerChildren: 0.065, delayChildren: 0.035 } },
+}
+const gridItemVariants = {
+  hidden: { opacity: 0, y: 16, scale: 0.985 },
+  visible: { opacity: 1, y: 0, scale: 1, transition: { type: 'spring', stiffness: 240, damping: 24 } },
+}
 
 function useNotification() {
   const [notification, setNotification] = useState(null)
@@ -87,8 +98,7 @@ function dateDifferenceInDays(laterDate, earlierDate) {
 
 function addDateDays(value, days) {
   const [year, month, day] = value.split('-').map(Number)
-  const date = new Date(Date.UTC(year, month - 1, day + days))
-  return date.toISOString().slice(0, 10)
+  return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10)
 }
 
 function projectDeadlineInfo(project) {
@@ -127,78 +137,76 @@ function initials(name = '') {
 
 function App() {
   const [session, setSession] = useState(readSession)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [page, setPage] = useState(() => session?.role === 'TeamLead' ? 'Dashboard' : 'Overview')
   const [projects, setProjects] = useState([])
   const [summary, setSummary] = useState(null)
   const [people, setPeople] = useState([])
-  const [qaBugs, setQaBugs] = useState([])
-  const [selectedBug, setSelectedBug] = useState(null)
-  const [peopleLoading, setPeopleLoading] = useState(true)
-  const [peopleError, setPeopleError] = useState('')
   const [managers, setManagers] = useState([])
   const [availableStaff, setAvailableStaff] = useState([])
   const [teamLeadStats, setTeamLeadStats] = useState(null)
   const [teamLeadTasks, setTeamLeadTasks] = useState([])
+  const [qaBugs, setQaBugs] = useState([])
   const [selectedProject, setSelectedProject] = useState(null)
+  const [selectedBug, setSelectedBug] = useState(null)
   const [projectData, setProjectData] = useState(null)
   const [projectTeams, setProjectTeams] = useState([])
-  const [projectStaffLoadedId, setProjectStaffLoadedId] = useState(null)
   const [projectDeadlineExtensions, setProjectDeadlineExtensions] = useState([])
   const [projectExtensionsLoadedId, setProjectExtensionsLoadedId] = useState(null)
   const [deadlineExtensionRequests, setDeadlineExtensionRequests] = useState([])
   const [deadlineExtensionError, setDeadlineExtensionError] = useState('')
   const [deadlineExtensionLoaded, setDeadlineExtensionLoaded] = useState(false)
   const [deadlineExtensionLoading, setDeadlineExtensionLoading] = useState(false)
+  const [deadlineQueueReload, setDeadlineQueueReload] = useState(0)
+  const deadlineQueueFetched = useRef(-1)
   const [tasks, setTasks] = useState([])
   const [history, setHistory] = useState(null)
   const [projectStats, setProjectStats] = useState(null)
-  const [projectDetailLoadedId, setProjectDetailLoadedId] = useState(null)
   const [projectLoadedId, setProjectLoadedId] = useState(null)
   const [selectedTaskId, setSelectedTaskId] = useState(null)
-  const [projectReload, setProjectReload] = useState(0)
   const [search, setSearch] = useState('')
   const [modal, setModal] = useState('')
   const [editingPerson, setEditingPerson] = useState(null)
   const [busy, setBusy] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useNotification()
-  const [projectError, setProjectError] = useNotification()
-  const [teamLeadError, setTeamLeadError] = useNotification()
   const [actionError, setActionError] = useNotification()
   const [notice, setNotice] = useNotification()
   const [reload, setReload] = useState(0)
-  const [deadlineQueueReload, setDeadlineQueueReload] = useState(0)
-  const deadlineQueueFetched = useRef(-1)
   const role = session?.role
   const displayName = role === 'Admin' ? 'Admin' : session?.fullName
   const selectedProjectId = selectedProject?.id
-  const canEditProjectTeams = ['Manager', 'TeamLead', 'Employee', 'QATester'].includes(role) &&
-    selectedProject?.status === 1
+  const canStaffProject = role === 'Manager' && selectedProject?.status === 1
 
   useEffect(() => {
     if (!session?.token) return
     let active = true
-    const controller = new AbortController()
     async function loadWorkspace() {
       try {
-        const [projectRows, dashboard] = await Promise.all([
-          api('/projects', { token: session.token, signal: controller.signal }),
-          api('/dashboard/summary', { token: session.token, signal: controller.signal }),
+        const [projectRows, dashboard, bugRows] = await Promise.all([
+          api('/projects', { token: session.token }),
+          api('/dashboard/summary', { token: session.token }),
+          role === 'QATester' ? api('/qa/bugs', { token: session.token }) : [],
         ])
         if (!active) return
         setProjects(projectRows)
         setSelectedProject((current) => current ? projectRows.find((project) => project.id === current.id) || null : null)
         setSummary(dashboard)
+        setQaBugs(bugRows)
 
         if (role === 'Admin') {
-          const managerRows = await api('/users/managers', { token: session.token, signal: controller.signal })
+          const [users, managerRows] = await Promise.all([
+            api('/users', { token: session.token }),
+            api('/users/managers', { token: session.token }),
+          ])
           if (!active) return
+          setPeople(users)
           setManagers(managerRows)
         } else if (role === 'TeamLead') {
           const [stats, taskLists] = await Promise.all([
-            api('/dashboard/team-lead', { token: session.token, signal: controller.signal }),
+            api('/dashboard/team-lead', { token: session.token }),
             Promise.all(projectRows.filter((project) => project.status === 1).map(async (project) => {
-              const rows = await api(`/projects/${project.id}/tasks`, { token: session.token, signal: controller.signal })
+              const rows = await api(`/projects/${project.id}/tasks`, { token: session.token })
               return rows.map((task) => ({ ...task, projectId: project.id, projectName: project.name }))
             })),
           ])
@@ -207,53 +215,15 @@ function App() {
           setTeamLeadTasks(taskLists.flat())
         }
         setError('')
-        if (role === 'TeamLead') setTeamLeadError('')
       } catch (requestError) {
-        if (active && role === 'TeamLead') setTeamLeadError(requestError.message)
-        else if (active) setError(requestError.message)
+        if (active) setError(requestError.message)
       } finally {
         if (active) setLoading(false)
       }
     }
     loadWorkspace()
-    return () => {
-      active = false
-      controller.abort()
-    }
-  }, [reload, role, session?.token, setError, setTeamLeadError])
-
-  useEffect(() => {
-    if (role !== 'QATester' || !session?.token) return
-    const controller = new AbortController()
-    api('/qa/bugs', { token: session.token, signal: controller.signal })
-      .then(setQaBugs)
-      .catch((requestError) => {
-        if (!controller.signal.aborted) setError(requestError.message)
-      })
-    return () => controller.abort()
+    return () => { active = false }
   }, [reload, role, session?.token, setError])
-
-  useEffect(() => {
-    if (role !== 'Admin' || !session?.token) return
-    let active = true
-    const controller = new AbortController()
-    api('/users', { token: session.token, signal: controller.signal })
-      .then((users) => {
-        if (!active) return
-        setPeople(users)
-        setPeopleError('')
-      })
-      .catch((requestError) => {
-        if (active) setPeopleError(requestError.message)
-      })
-      .finally(() => {
-        if (active) setPeopleLoading(false)
-      })
-    return () => {
-      active = false
-      controller.abort()
-    }
-  }, [reload, role, session?.token])
 
   useEffect(() => {
     if (role !== 'Admin' || !session?.token) return
@@ -295,128 +265,29 @@ function App() {
   useEffect(() => {
     if (!session?.token || !selectedProjectId) return
     let active = true
-    const controller = new AbortController()
     const projectPath = `/projects/${selectedProjectId}`
-
-    async function loadProject() {
-      let detailLoaded = false
-      try {
-        const detail = await api(projectPath, { token: session.token, signal: controller.signal })
-        if (!active) return
-        detailLoaded = true
-        setProjectLoadedId(null)
-        setProjectData(detail)
-        setProjectDetailLoadedId(selectedProjectId)
-        setTasks([])
-        setProjectStats(null)
-        setProjectTeams([])
-        setAvailableStaff([])
-        setProjectStaffLoadedId(null)
-        setProjectDeadlineExtensions([])
-        setProjectExtensionsLoadedId(null)
-        setProjectError('')
-
-        const requestErrors = []
-        const loadProjectData = async (request, setValue, label) => {
-          try {
-            const value = await request
-            if (active) setValue(value)
-          } catch (requestError) {
-            requestErrors.push(`${label}: ${requestError.message}`)
-          }
-        }
-        const coreRequests = [
-          loadProjectData(
-            role === 'Admin' ? Promise.resolve([]) : api(`${projectPath}/tasks`, { token: session.token, signal: controller.signal }),
-            setTasks,
-            'tasks',
-          ),
-          loadProjectData(
-            role === 'Admin' ? Promise.resolve([]) : api(`${projectPath}/teams`, { token: session.token, signal: controller.signal }),
-            setProjectTeams,
-            'teams',
-          ),
-        ]
-        const staffLoad = loadProjectData(
-          canEditProjectTeams ? api(`${projectPath}/teams/available-people`, { token: session.token, signal: controller.signal }) : Promise.resolve([]),
-          setAvailableStaff,
-          'available people',
-        ).finally(() => {
-          if (active) setProjectStaffLoadedId(selectedProjectId)
-        })
-        const extensionLoad = loadProjectData(
-          role === 'Admin' || role === 'Manager'
-            ? api(`${projectPath}/deadline-extensions`, { token: session.token, signal: controller.signal })
-            : Promise.resolve([]),
-          setProjectDeadlineExtensions,
-          'deadline extension history',
-        ).finally(() => {
-          if (active) setProjectExtensionsLoadedId(selectedProjectId)
-        })
-        const additionalRequests = [
-          loadProjectData(
-            api(`/dashboard/project/${selectedProjectId}`, { token: session.token, signal: controller.signal }),
-            setProjectStats,
-            'project summary',
-          ),
-          staffLoad,
-          extensionLoad,
-        ]
-        await Promise.all(coreRequests)
-        if (!active) return
-        setProjectLoadedId(selectedProjectId)
-        await Promise.all(additionalRequests)
-        if (active) setProjectError(requestErrors.length
-          ? `Some project information could not be loaded (${requestErrors.join('; ')}).`
-          : '')
-      } catch (requestError) {
-        if (active) {
-          setProjectError(requestError.message)
-          if (detailLoaded) setProjectLoadedId(selectedProjectId)
-        }
-      }
-    }
-
-    loadProject()
-    return () => {
-      active = false
-      controller.abort()
-    }
-  }, [canEditProjectTeams, projectReload, role, selectedProjectId, session?.token, setProjectError])
-
-  useEffect(() => {
-    if (role !== 'TeamLead' || !session?.token || !projects.length ||
-      !['Dashboard', 'Review Queue'].includes(page) || selectedProjectId) return
-    let active = true
-    let loadingTasks = false
-    const controller = new AbortController()
-
-    async function refreshTeamTasks() {
-      if (document.hidden || loadingTasks) return
-      loadingTasks = true
-      try {
-        const taskLists = await Promise.all(projects
-          .filter((project) => project.status === 1)
-          .map(async (project) => {
-            const rows = await api(`/projects/${project.id}/tasks`, { token: session.token, signal: controller.signal })
-            return rows.map((task) => ({ ...task, projectId: project.id, projectName: project.name }))
-          }))
-        if (active) setTeamLeadTasks(taskLists.flat())
-        if (active) setTeamLeadError('')
-      } catch (requestError) {
-        if (active) setTeamLeadError(requestError.message)
-      } finally {
-        loadingTasks = false
-      }
-    }
-
-    const timer = window.setInterval(refreshTeamTasks, TEAM_ACTIVITY_REFRESH_MS)
-    return () => {
-      active = false
-      window.clearInterval(timer)
-      controller.abort()
-    }
-  }, [page, projects, role, selectedProjectId, session?.token, setTeamLeadError])
+    Promise.all([
+      api(projectPath, { token: session.token }),
+      role === 'Admin' ? [] : api(`${projectPath}/tasks`, { token: session.token }),
+      api(`/dashboard/project/${selectedProjectId}`, { token: session.token }),
+      role === 'Admin' ? [] : api(`${projectPath}/teams`, { token: session.token }),
+      canStaffProject ? api(`${projectPath}/teams/available-people`, { token: session.token }) : [],
+      role === 'Admin' || role === 'Manager' ? api(`${projectPath}/deadline-extensions`, { token: session.token }) : [],
+    ]).then(([detail, taskRows, stats, teams, staff, extensions]) => {
+      if (!active) return
+      setProjectData(detail)
+      setTasks(taskRows)
+      setProjectStats(stats)
+      setProjectTeams(teams)
+      setAvailableStaff(staff)
+      setProjectDeadlineExtensions(extensions)
+      setProjectExtensionsLoadedId(selectedProjectId)
+      setProjectLoadedId(selectedProjectId)
+    }).catch((requestError) => {
+      if (active) setError(requestError.message)
+    })
+    return () => { active = false }
+  }, [canStaffProject, reload, role, selectedProjectId, session?.token, setError])
 
   useEffect(() => {
     if (!session?.token || !selectedProjectId || role === 'Admin') return
@@ -432,7 +303,7 @@ function App() {
         })
         if (!controller.signal.aborted) setHistory({ projectId: selectedProjectId, entries })
       } catch (requestError) {
-        if (showError && !controller.signal.aborted) setProjectError(requestError.message)
+        if (showError && !controller.signal.aborted) setError(requestError.message)
       } finally {
         loadingHistory = false
       }
@@ -446,7 +317,7 @@ function App() {
       controller.abort()
       window.clearInterval(timer)
     }
-  }, [projectReload, role, selectedProjectId, session?.token, setProjectError])
+  }, [reload, role, selectedProjectId, session?.token, setError])
 
   const filteredProjects = useMemo(() => {
     const query = search.trim().toLowerCase()
@@ -460,33 +331,21 @@ function App() {
     localStorage.removeItem(SESSION_KEY)
     localStorage.removeItem(PREVIOUS_SESSION_KEY)
     setSession(null)
-    setSelectedBug(null)
     setSelectedProject(null)
+    setSelectedBug(null)
     setSelectedTaskId(null)
-    setProjectData(null)
     setProjectLoadedId(null)
-    setProjectDetailLoadedId(null)
-    setProjectReload(0)
-    setProjectTeams([])
-    setProjectStats(null)
-    setTasks([])
-    setAvailableStaff([])
-    setProjectStaffLoadedId(null)
+    setProjectDeadlineExtensions([])
     setProjectExtensionsLoadedId(null)
-    setProjectError('')
-    setTeamLeadError('')
-    setHistory(null)
-    setProjects([])
-    setSummary(null)
-    setPeople([])
-    setPeopleLoading(true)
-    setPeopleError('')
     setDeadlineExtensionRequests([])
     setDeadlineExtensionError('')
     setDeadlineExtensionLoaded(false)
     setDeadlineExtensionLoading(false)
     setDeadlineQueueReload(0)
-    setProjectDeadlineExtensions([])
+    setHistory(null)
+    setProjects([])
+    setSummary(null)
+    setPeople([])
     setLoading(true)
     setModal('')
     setActionError('')
@@ -495,7 +354,7 @@ function App() {
     setPage('Overview')
   }
 
-  async function perform(action, successMessage, refresh = 'all') {
+  async function perform(action, successMessage) {
     setBusy(true)
     setError('')
     setActionError('')
@@ -504,10 +363,7 @@ function App() {
       await action()
       setNotice(successMessage)
       setModal('')
-      if (refresh === 'all' || refresh === 'workspace')
-        setReload((value) => value + 1)
-      if (refresh === 'all' || refresh === 'project')
-        setProjectReload((value) => value + 1)
+      setReload((value) => value + 1)
       return true
     } catch (requestError) {
       setActionError(requestError.message)
@@ -520,62 +376,26 @@ function App() {
   function openTeamTask(task) {
     const project = projects.find((item) => item.id === task.projectId)
     if (!project) return
-    clearPageFeedback()
+    setSelectedBug(null)
     setPage(role === 'TeamLead' ? 'My Projects' : 'Projects')
     setSelectedProject(project)
     setSelectedTaskId(task.id)
   }
 
-  function openQaBugTask(group) {
-    const project = projects.find((item) => item.id === group.projectId)
+  function openQaBugTask(bug) {
+    const project = projects.find((item) => item.id === bug.projectId)
     if (!project) return
-    setPage(role === 'TeamLead' ? 'My Projects' : 'Projects')
-    setSelectedProject(project)
-    setSelectedTaskId(group.taskId)
-  }
-
-  function openBug(bug, task) {
-    setSelectedBug({
-      ...bug,
-      projectId: task?.projectId ?? selectedProject?.id ?? bug.projectId,
-      taskId: task?.id ?? bug.taskId,
-      projectName: selectedProject?.name ?? bug.projectName,
-      taskTitle: task?.title ?? bug.taskTitle,
-      assignedToName: task?.assignedToName ?? bug.assignedToName,
-    })
-  }
-
-  function clearPageFeedback() {
-    setError('')
-    setActionError('')
-    setProjectError('')
-    setTeamLeadError('')
-  }
-
-  function navigateTo(nextPage) {
-    clearPageFeedback()
-    setNotice('')
-    setPage(nextPage)
     setSelectedBug(null)
-    setSelectedProject(null)
-    setSelectedTaskId(null)
-  }
-
-  function openProject(project) {
-    clearPageFeedback()
-    setSelectedTaskId(null)
-    setSelectedBug(null)
+    setPage('My Projects')
     setSelectedProject(project)
-  }
-
-  function closeProject() {
-    clearPageFeedback()
-    setSelectedProject(null)
-    setSelectedTaskId(null)
+    setSelectedTaskId(bug.taskId)
   }
 
   function openProfile() {
-    navigateTo('Profile')
+    setSelectedProject(null)
+    setSelectedBug(null)
+    setSelectedTaskId(null)
+    setPage('Profile')
   }
 
   if (!session) {
@@ -588,16 +408,21 @@ function App() {
 
   const navItems = role === 'TeamLead'
     ? [
-      { label: 'Dashboard', icon: '◫' },
-      { label: 'My Projects', icon: '▦' },
-      { label: 'Review Queue', icon: '↗' },
+      { label: 'Dashboard', icon: 'overview' },
+      { label: 'My Projects', icon: 'projects' },
+      { label: 'Review Queue', icon: 'review' },
     ]
+    : role === 'QATester'
+      ? [
+        { label: 'Overview', icon: 'overview' },
+        { label: 'My Projects', icon: 'projects' },
+        { label: 'Bug Reports', icon: 'bugs' },
+      ]
     : [
-      { label: 'Overview', icon: '◫' },
-      { label: role === 'Admin' ? 'Projects' : 'My Projects', icon: '▦' },
-      ...(role === 'Admin' ? [{ label: 'Employee Management', icon: '♙' }] : []),
-      ...(role === 'Admin' ? [{ label: 'Deadline Extensions', icon: '◷', count: deadlineExtensionRequests.length }] : []),
-      ...(role === 'QATester' ? [{ label: 'Bug Reports', icon: '!' }] : []),
+      { label: 'Overview', icon: 'overview' },
+      { label: role === 'Admin' ? 'Projects' : 'My Projects', icon: 'projects' },
+      ...(role === 'Admin' ? [{ label: 'Member Management', icon: 'people' }] : []),
+      ...(role === 'Admin' ? [{ label: 'Deadline Extensions', icon: 'review', count: deadlineExtensionRequests.length }] : []),
     ]
 
   return (
@@ -605,42 +430,88 @@ function App() {
       error: actionError, notice,
       clearError: () => setActionError(''), clearNotice: () => setNotice(''),
     }}>
-    <div className="app-shell">
+    <div className={`app-shell ${sidebarCollapsed ? 'sidebar-is-collapsed' : ''}`}>
       <aside className={`sidebar ${role === 'TeamLead' ? 'team-lead-sidebar' : ''}`}>
-        <a className="brand" href="#" onClick={(event) => { event.preventDefault(); navigateTo(role === 'TeamLead' ? 'Dashboard' : 'Overview') }}>
-          <span className="brand-mark">N</span>
-          <span>novac</span>
-        </a>
-        <div className="workspace-label">WORKSPACE</div>
-        <nav className="side-nav" aria-label="Main navigation">
-          {navItems.map((item) => (
-            <button key={item.label} className={page === item.label && !selectedProject ? 'nav-item active' : 'nav-item'} onClick={() => navigateTo(item.label)}>
-              <span className="nav-icon">{item.icon}</span>{item.label}{item.count > 0 && <span className="nav-count">{item.count}</span>}
-            </button>
-          ))}
-          <button className="nav-item mobile-signout" onClick={signOut} aria-label="Sign out">
-            <span className="nav-icon">↪</span>Sign out
+        <div className="sidebar-header">
+          <a className="brand" href="#" onClick={(event) => { event.preventDefault(); setPage(role === 'TeamLead' ? 'Dashboard' : 'Overview'); setSelectedProject(null); setSelectedBug(null) }}>
+            <span className="brand-mark">N</span>
+            <span>novac</span>
+          </a>
+          <button
+            type="button"
+            className="sidebar-toggle"
+            aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            aria-controls="primary-navigation"
+            aria-expanded={!sidebarCollapsed}
+            title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            onClick={() => setSidebarCollapsed((collapsed) => !collapsed)}
+          >
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12 4-6 6 6 6" /></svg>
+          </button>
+        </div>
+        <div className="sidebar-workspace-card">
+          <span className="sidebar-workspace-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M4 7.5h6l2 2h8v8.8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z" /><path d="M4 10h16" /></svg>
+          </span>
+          <span className="sidebar-workspace-copy"><small>YOUR WORKSPACE</small><strong>Project space</strong></span>
+          <span className="sidebar-workspace-status" aria-label="Active workspace" />
+        </div>
+        <div className="workspace-label">NAVIGATION</div>
+        <nav className="side-nav" id="primary-navigation" aria-label="Main navigation">
+          {navItems.map((item) => {
+            const active = page === item.label && !selectedProject
+            return (
+              <motion.button
+                key={item.label}
+                className={active ? 'nav-item active' : 'nav-item'}
+                aria-label={item.label}
+                title={sidebarCollapsed ? item.label : undefined}
+                aria-current={active ? 'page' : undefined}
+                whileHover={{ x: 2 }}
+                whileTap={{ scale: 0.98 }}
+                transition={{ type: 'spring', stiffness: 420, damping: 30 }}
+                onClick={() => { setPage(item.label); setSelectedProject(null); setSelectedBug(null); setSelectedTaskId(null) }}
+              >
+                {active && <motion.span layoutId="active-nav-indicator" className="nav-active-indicator" transition={{ type: 'spring', stiffness: 420, damping: 34 }} />}
+                <NavIcon name={item.icon} /><span className="nav-label">{item.label}</span>
+                {item.count > 0 && <span className="nav-count">{item.count}</span>}
+              </motion.button>
+            )
+          })}
+          <button className="nav-item mobile-signout" onClick={signOut} aria-label="Log out">
+            <NavIcon name="signout" />Log out
           </button>
         </nav>
         <div className="sidebar-bottom">
           <AccountMenu displayName={displayName} role={role} onProfile={openProfile} onLogout={signOut} sidebar />
-          <button type="button" className="signout-icon" onClick={signOut} aria-label="Log out" title="Log out">↪</button>
+          <button type="button" className="signout-icon" onClick={signOut} aria-label="Log out" title="Log out">
+            <span>Log out</span>
+            <svg className="logout-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M8 3H4.5A1.5 1.5 0 0 0 3 4.5v11A1.5 1.5 0 0 0 4.5 17H8M11 6l4 4-4 4M7 10h8" /></svg>
+          </button>
         </div>
       </aside>
 
       <main className="main-content">
         <header className="topbar">
           <div className="breadcrumbs">
-            <span>Workspace</span><span className="crumb-slash">/</span>
-            <strong>{selectedProject ? selectedProject.name : page}</strong>
+            <span className="breadcrumb-root"><span aria-hidden="true">◫</span>Workspace</span><span className="crumb-slash">/</span>
+            <strong>{selectedBug ? selectedBug.title : selectedProject ? selectedProject.name : page}</strong>
           </div>
           <div className="topbar-actions">
-            <span className="today-label">{new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric' }).format(new Date())}</span>
+            <span className="today-label"><span aria-hidden="true">◷</span>{new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric' }).format(new Date())}</span>
             <AccountMenu displayName={displayName} role={role} onProfile={openProfile} onLogout={signOut} />
           </div>
         </header>
 
-        <div className="page-content">
+        <AnimatePresence mode="wait" initial={false}>
+        <motion.div
+          key={selectedProject ? `project-${selectedProject.id}` : page}
+          className="page-content"
+          initial={{ opacity: 0, x: 8 }}
+          animate={{ opacity: 1, x: 0 }}
+          exit={{ opacity: 0, x: -6 }}
+          transition={{ duration: 0.24, ease: pageEase }}
+        >
           {(error || actionError) && <div className="alert alert-error page-error" role="alert"><span>{error || actionError}</span><button onClick={() => { setError(''); setActionError('') }} aria-label="Dismiss error">×</button></div>}
           {notice && <div className="alert alert-success page-notice" role="status"><span>{notice}</span><button onClick={() => setNotice('')} aria-label="Dismiss message">×</button></div>}
           {loading && !projects.length ? <div className="loading-state"><span className="spinner" />Loading your workspace…</div> : null}
@@ -651,53 +522,59 @@ function App() {
             <ProjectView
               key={selectedProject.id}
               project={selectedProject}
-              projectError={projectError}
-              onDismissProjectError={() => setProjectError('')}
-              detail={projectDetailLoadedId === selectedProject.id ? projectData : null}
+              detail={projectLoadedId === selectedProject.id ? projectData : null}
               tasks={projectLoadedId === selectedProject.id ? tasks : []}
               stats={projectLoadedId === selectedProject.id ? projectStats : null}
               history={history?.projectId === selectedProject.id ? history.entries : []}
               projectLoading={projectLoadedId !== selectedProject.id}
               people={projectLoadedId === selectedProject.id ? availableStaff.filter((person) => person.role === 3 || person.role === 5) : []}
-              teamRosterLoading={projectStaffLoadedId !== selectedProject.id}
               session={session}
               managers={managers}
               teamLeads={projectLoadedId === selectedProject.id ? availableStaff.filter((person) => person.role === 4) : []}
               teams={projectLoadedId === selectedProject.id ? projectTeams : []}
-              deadlineExtensions={projectLoadedId === selectedProject.id ? projectDeadlineExtensions : []}
+              deadlineExtensions={projectExtensionsLoadedId === selectedProject.id ? projectDeadlineExtensions : []}
               deadlineExtensionsLoading={projectExtensionsLoadedId !== selectedProject.id}
               selectedTask={projectLoadedId === selectedProject.id ? tasks.find((task) => task.id === selectedTaskId) || null : null}
               role={role}
               busy={busy}
-              onBack={closeProject}
+              onBack={() => { setSelectedProject(null); setSelectedTaskId(null) }}
               canEditProject={role === 'Admin'}
               onEditProject={() => setModal('editProject')}
               onAddTask={() => setModal('task')}
               onAddTeam={() => setModal('team')}
+              onAddMember={() => setModal('member')}
               onOpenTask={setSelectedTaskId}
               onCloseTask={() => setSelectedTaskId(null)}
+              onOpenBug={(bug, task) => setSelectedBug({
+                ...bug,
+                projectId: selectedProject.id,
+                projectName: selectedProject.name,
+                taskId: task.id,
+                taskTitle: task.title,
+                assignedToName: task.assignedToName,
+              })}
+              onAddMemberToProject={(userIds) => perform(() => api(`/projects/${selectedProject.id}/members/bulk`, {
+                token: session.token, method: 'POST', body: jsonBody({ userIds }),
+              }), 'Employees added to project')}
+              onRemoveMember={(userId) => perform(() => api(`/projects/${selectedProject.id}/members/${userId}`, {
+                token: session.token, method: 'DELETE',
+              }), 'Employee removed from project')}
               onCreateTask={(values) => perform(() => api(`/projects/${selectedProject.id}/tasks`, {
                 token: session.token, method: 'POST', body: jsonBody(values),
               }), 'Task created')}
               onCreateTeam={(values) => perform(() => api(`/projects/${selectedProject.id}/teams`, {
                 token: session.token, method: 'POST', body: teamFormBody(values),
               }), 'Team created')}
-              onUpdateTeam={(teamId, values) => {
-                const body = role === 'Manager'
-                  ? teamFormBody(values)
-                  : jsonBody({ name: values.name, teamLeadId: values.teamLeadId, employeeIds: values.employeeIds })
-                return perform(() => api(`/projects/${selectedProject.id}/teams/${teamId}`, {
-                  token: session.token, method: 'PUT', body,
-                }), 'Team updated')
-              }}
+              onUpdateTeam={(teamId, values) => perform(() => api(`/projects/${selectedProject.id}/teams/${teamId}`, {
+                token: session.token, method: 'PUT', body: teamFormBody(values),
+              }), 'Team updated')}
               onUpdateProject={(values) => perform(() => api(`/projects/${selectedProject.id}`, {
                 token: session.token, method: 'PUT', body: jsonBody(values),
               }), 'Project updated')}
               onRequestDeadlineExtension={() => setModal('deadlineExtension')}
               onCreateDeadlineExtension={(values) => perform(() => api(`/projects/${selectedProject.id}/deadline-extensions`, {
                 token: session.token, method: 'POST', body: jsonBody(values),
-              }), 'Deadline extension requested', 'project')}
-              deadlineExtensionModal={modal === 'deadlineExtension'}
+              }), 'Deadline extension requested').then((success) => { if (success) setModal('') })}
               onUpdateTask={(taskId, status) => perform(() => api(`/projects/${selectedProject.id}/tasks/${taskId}/status`, {
                 token: session.token, method: 'PUT', body: jsonBody({ status }),
               }), 'Task status updated')}
@@ -713,17 +590,17 @@ function App() {
               onConfirmBug={(taskId, bugId, values) => perform(() => api(`/projects/${selectedProject.id}/tasks/${taskId}/bugs/${bugId}/confirm`, {
                 token: session.token, method: 'PUT', body: jsonBody(values),
               }), values.confirm ? 'Bug confirmed' : 'Bug returned to developer')}
-              onOpenBug={openBug}
               onUploadTaskFile={(taskId, file) => {
                 const formData = new FormData()
                 formData.append('file', file)
                 formData.append('taskId', String(taskId))
                 return perform(() => api(`/projects/${selectedProject.id}/files`, {
                   token: session.token, method: 'POST', body: formData,
-                }), 'Deliverable uploaded', 'project')
+                }), 'Deliverable uploaded')
               }}
               onDownloadTaskFile={(file) => downloadFile(`/projects/${selectedProject.id}/files/${file.id}/download`, session.token, file.fileName)}
               editProjectModal={modal === 'editProject'}
+              deadlineExtensionModal={modal === 'deadlineExtension'}
               taskModal={modal === 'task'}
               teamModal={modal === 'team'}
               memberModal={modal === 'member'}
@@ -734,8 +611,8 @@ function App() {
               summary={summary}
               projects={projects}
               role={role}
-              onOpenProject={openProject}
-              onNavigate={navigateTo}
+              onOpenProject={(project) => setSelectedProject(project)}
+              onNavigate={setPage}
             />
           ) : role === 'Admin' && page === 'Deadline Extensions' ? (
             <DeadlineExtensionRequestsPage
@@ -746,21 +623,18 @@ function App() {
               onRefresh={() => setDeadlineQueueReload((value) => value + 1)}
               onReview={(id, approve) => perform(() => api(`/deadline-extensions/${id}/review`, {
                 token: session.token, method: 'PUT', body: jsonBody({ approve }),
-              }), approve ? 'Deadline extension approved' : 'Deadline extension rejected', 'none')
+              }), approve ? 'Deadline extension approved' : 'Deadline extension rejected')
                 .then((success) => {
                   if (success) setDeadlineQueueReload((value) => value + 1)
                 })}
             />
-          ) : role === 'QATester' && page === 'Bug Reports' ? (
-            <QABugReportsPage bugs={qaBugs} onOpenTask={openQaBugTask} onOpenBug={openBug} />
           ) : role === 'TeamLead' && page === 'Dashboard' ? (
             <TeamLeadDashboard
               stats={teamLeadStats}
-              error={teamLeadError}
               projects={projects}
               tasks={teamLeadTasks}
               userId={session.id}
-              onOpenProject={openProject}
+              onOpenProject={(project) => setSelectedProject(project)}
               onOpenTask={openTeamTask}
             />
           ) : page === 'Projects' || page === 'My Projects' ? (
@@ -768,7 +642,7 @@ function App() {
               projects={filteredProjects}
               search={search}
               onSearch={setSearch}
-              onOpenProject={openProject}
+              onOpenProject={setSelectedProject}
               canCreate={role === 'Admin'}
               onCreate={() => setModal('project')}
               projectModal={modal === 'project'}
@@ -777,34 +651,33 @@ function App() {
               onCloseModal={() => setModal('')}
               onCreateProject={(values) => perform(() => api('/projects', {
                 token: session.token, method: 'POST', body: jsonBody(values),
-              }), 'Project created', 'workspace')}
+              }), 'Project created')}
             />
+          ) : role === 'QATester' && page === 'Bug Reports' ? (
+            <QABugReportsPage bugs={qaBugs} onOpenTask={openQaBugTask} onOpenBug={setSelectedBug} />
           ) : role === 'TeamLead' && page === 'Review Queue' ? (
             <TeamLeadTasksPage
               tasks={teamLeadTasks.filter((task) => task.status === 4 && task.assignedToId !== session.id)}
-              error={teamLeadError}
               onOpenTask={openTeamTask}
             />
           ) : page === 'Profile' ? (
             <ProfilePage session={session} displayName={displayName} />
-          ) : page === 'Employee Management' ? (
+          ) : page === 'Member Management' ? (
             <TeamPage
               people={people}
-              loading={peopleLoading}
-              error={peopleError}
               onCreate={() => setModal('user')}
               userModal={modal === 'user'}
               busy={busy}
               onCloseModal={() => setModal('')}
               onCreateUser={(values) => perform(() => api('/users', {
                 token: session.token, method: 'POST', body: jsonBody(values),
-              }), 'Team member added', 'workspace')}
+              }), 'Team member added')}
               onEdit={(person) => setEditingPerson(person)}
               editingPerson={editingPerson}
               onCloseEdit={() => setEditingPerson(null)}
               onUpdateUser={(id, values) => perform(() => api(`/users/${id}`, {
                 token: session.token, method: 'PUT', body: jsonBody(values),
-              }), 'Team member updated', 'workspace').then((success) => { if (success) setEditingPerson(null) })}
+              }), 'Team member updated').then((success) => { if (success) setEditingPerson(null) })}
               onToggleActive={(person) => perform(() => api(`/users/${person.id}`, {
                 token: session.token,
                 method: 'PUT',
@@ -815,22 +688,36 @@ function App() {
                   isActive: !person.isActive,
                   newPassword: null,
                 }),
-              }), `${person.fullName} ${person.isActive ? 'deactivated' : 'activated'}`, 'workspace')}
+              }), `${person.fullName} ${person.isActive ? 'deactivated' : 'activated'}`)}
             />
           ) : (
             <Overview
               summary={summary}
               projects={projects}
               role={role}
-              onOpenProject={openProject}
-              onNavigate={navigateTo}
+              onOpenProject={(project) => setSelectedProject(project)}
+              onNavigate={setPage}
             />
           )}
-        </div>
+        </motion.div>
+        </AnimatePresence>
       </main>
     </div>
     </ActionFeedback.Provider>
   )
+}
+
+function NavIcon({ name }) {
+  const icons = {
+    overview: <><rect x="3.5" y="3.5" width="7" height="7" rx="1.5" /><rect x="13.5" y="3.5" width="7" height="7" rx="1.5" /><rect x="3.5" y="13.5" width="7" height="7" rx="1.5" /><rect x="13.5" y="13.5" width="7" height="7" rx="1.5" /></>,
+    projects: <><path d="M3.5 7.5h6l2 2h9v9a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-11a2 2 0 0 1 2-2h4l2 2" /><path d="M3.5 10h17" /></>,
+    review: <><rect x="5" y="3.5" width="14" height="17" rx="2" /><path d="M9 3.5v-1h6v1M8.5 10l2 2 5-5M8.5 16h7" /></>,
+    bugs: <><path d="M8 8a4 4 0 0 1 8 0v8a4 4 0 0 1-8 0zM8 10H4M16 10h4M8 14H4M16 14h4M10 4 8 2M14 4l2-2M12 8v9" /></>,
+    people: <><circle cx="9" cy="8" r="3" /><path d="M3 20v-1a6 6 0 0 1 12 0v1zM16 5.5a3 3 0 0 1 0 5.8M18 14a5 5 0 0 1 3 4.5V20h-3" /></>,
+    signout: <><path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5M14 8l4 4-4 4M8 12h10" /></>,
+  }
+
+  return <span className="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24">{icons[name] || icons.overview}</svg></span>
 }
 
 function LoginScreen({ onLogin }) {
@@ -854,22 +741,71 @@ function LoginScreen({ onLogin }) {
   }
 
   return (
-    <main className="login-page">
-      <div className="login-brand"><span className="brand-mark">N</span>novac</div>
-      <section className="login-card">
-        <div className="eyebrow">PROJECT MANAGEMENT, MADE CLEAR</div>
-        <h1>Welcome back</h1>
-        <p className="login-subtitle">Sign in to pick up where your team left off.</p>
-        {error && <div className="alert alert-error" role="alert">{error}</div>}
-        <form className="form-stack" onSubmit={submit}>
-          <label>Email address<input type="email" autoComplete="username" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@company.com" required /></label>
-          <label>Password<input type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Enter your password" required /></label>
-          <button className="button button-primary login-submit" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}<span>→</span></button>
-        </form>
-        <p className="login-footnote">Access is managed by your workspace administrator.</p>
+    <motion.main className="login-page" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.4, ease: pageEase }}>
+      <div className="login-orb login-orb-one" aria-hidden="true" />
+      <div className="login-orb login-orb-two" aria-hidden="true" />
+      <section className="login-layout">
+        <div className="login-showcase">
+          <div className="login-brand"><span className="brand-mark">N</span>novac</div>
+          <motion.div className="login-story" initial={{ opacity: 0, x: -18 }} animate={{ opacity: 1, x: 0 }} transition={{ duration: 0.55, delay: 0.08, ease: pageEase }}>
+            <div className="login-kicker"><span className="login-live-dot" /> PROJECTS, IN SYNC</div>
+            <h1>Make good work<br /><span>move forward.</span></h1>
+            <p>One calm place to plan projects, bring teams together, and keep every detail moving.</p>
+            <div className="login-highlights">
+              <div><span className="highlight-icon">↗</span><strong>Clear priorities</strong><small>Know what matters next</small></div>
+              <div><span className="highlight-icon">◷</span><strong>Shared progress</strong><small>Keep the whole team aligned</small></div>
+              <div><span className="highlight-icon">↗</span><strong>Better momentum</strong><small>Turn plans into outcomes</small></div>
+          </div>
+          </motion.div>
+          <motion.div
+          className="login-product-preview"
+          aria-hidden="true"
+          initial={{ opacity: 0, y: 18 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.55, delay: 0.2, ease: pageEase }}
+          >
+          <div className="login-preview-top">
+            <span className="preview-window-mark"><i /><i /><i /></span>
+            <span>WORKSPACE PREVIEW</span>
+            <span className="preview-sample-pill">SAMPLE</span>
+          </div>
+          <div className="login-preview-main">
+            <div className="preview-project-copy">
+              <small>PROJECT PULSE</small>
+              <strong>Launch planning</strong>
+              <span>Milestones are moving steadily</span>
+            </div>
+            <div className="preview-progress-ring"><span>72<small>%</small></span></div>
+          </div>
+          <div className="preview-progress-track"><motion.span initial={{ width: 0 }} animate={{ width: '72%' }} transition={{ duration: 1, delay: 0.45, ease: pageEase }} /></div>
+          <div className="login-preview-bottom">
+            <span><i className="preview-avatar avatar-a">A</i><i className="preview-avatar avatar-b">M</i><i className="preview-avatar avatar-c">J</i></span>
+            <small>Team momentum</small>
+            <strong>On track <b>↗</b></strong>
+          </div>
+          </motion.div>
+          <div className="login-showcase-foot">Made for teams that move work forward</div>
+        </div>
+        <motion.div className="login-form-side" initial={{ opacity: 0, y: 14, scale: 0.985 }} animate={{ opacity: 1, y: 0, scale: 1 }} transition={{ type: 'spring', stiffness: 190, damping: 23, delay: 0.12 }}>
+          <GlareHover className="login-card-glare" width="100%" height="auto" borderRadius="24px" glareOpacity={0.22} glareSize={25}>
+            <section className="login-card">
+              <div className="login-mobile-brand"><span className="brand-mark">N</span>novac</div>
+              <div className="eyebrow">YOUR WORKSPACE</div>
+              <h2>Welcome back</h2>
+              <p className="login-subtitle">Sign in to pick up where your team left off.</p>
+              {error && <div className="alert alert-error" role="alert">{error}</div>}
+              <form className="form-stack" onSubmit={submit}>
+                <label>Email address<input type="email" autoComplete="username" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@company.com" required /></label>
+                <label>Password<input type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Enter your password" required /></label>
+                <motion.button className="button button-primary login-submit" whileHover={{ scale: 1.015 }} whileTap={{ scale: 0.985 }} transition={{ type: 'spring', stiffness: 420, damping: 24 }} disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}<span>→</span></motion.button>
+              </form>
+              <p className="login-footnote">Access is managed by your workspace administrator.</p>
+            </section>
+          </GlareHover>
+          <p className="login-copyright">© Novac · Work better, together</p>
+        </motion.div>
       </section>
-      <p className="login-copyright">Novac · Work better, together</p>
-    </main>
+    </motion.main>
   )
 }
 
@@ -880,6 +816,7 @@ function Overview({ summary, projects, role, onOpenProject, onNavigate }) {
   const taskCounts = summary?.tasksByStatus || []
   const totalTasks = taskCounts.reduce((sum, item) => sum + item.value, 0)
   const reviewTasks = taskCounts.find((item) => item.label === 'InReview')?.value || 0
+  const overdueProjects = projects.filter((project) => projectDeadlineInfo(project)?.kind === 'overdue').length
   const heading = role === 'Admin' ? 'Workspace overview' : role === 'Manager' ? 'Your projects, at a glance' : 'Your work, at a glance'
   const subtitle = role === 'Employee'
     ? 'Focus on your assigned tasks and keep your team updated.'
@@ -889,17 +826,75 @@ function Overview({ summary, projects, role, onOpenProject, onNavigate }) {
 
   return (
     <>
-      <div className="page-heading heading-row">
-        <div><div className="eyebrow">{ROLE_NAMES[role] || 'YOUR WORKSPACE'} DASHBOARD</div><h1>{heading}</h1><p>{subtitle}</p></div>
-        <button className="button button-secondary" onClick={() => onNavigate(role === 'Admin' ? 'Projects' : 'My Projects')}>View all projects <span>→</span></button>
-      </div>
+      <section className="overview-hero">
+        <div className="overview-hero-copy">
+          <div className="overview-hero-label"><span /> {ROLE_NAMES[role] || 'WORKSPACE'} OVERVIEW</div>
+          <h1>{heading}</h1>
+          <p>{subtitle}</p>
+          <div className="overview-hero-actions">
+            <button className="button button-primary" onClick={() => onNavigate(role === 'Admin' ? 'Projects' : 'My Projects')}>Explore projects <span>→</span></button>
+            <span className="overview-hero-meta"><i /> {active} active <b /> {projects.length} total</span>
+          </div>
+        </div>
+        <motion.div
+          className="overview-hero-art"
+          aria-hidden="true"
+          initial={{ opacity: 0, x: 16 }}
+          animate={{ opacity: 1, x: 0 }}
+          transition={{ duration: 0.55, delay: 0.12, ease: pageEase }}
+        >
+          <div className="overview-hero-orbit overview-hero-orbit-one" />
+          <div className="overview-hero-orbit overview-hero-orbit-two" />
+          <motion.div
+            className="overview-pulse-card"
+            initial={{ opacity: 0, y: 12, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            transition={{ type: 'spring', stiffness: 190, damping: 24, delay: 0.2 }}
+          >
+            <div className="overview-pulse-heading">
+              <span><small>WORKSPACE RHYTHM</small><strong>Plan. Align. Deliver.</strong></span>
+              <span className="overview-pulse-mark">▥</span>
+            </div>
+            <svg className="overview-pulse-chart" viewBox="0 0 300 86" preserveAspectRatio="none">
+              <defs>
+                <linearGradient id="overview-chart-fill" x1="0" x2="0" y1="0" y2="1">
+                  <stop offset="0%" stopColor="#7769df" stopOpacity=".24" />
+                  <stop offset="100%" stopColor="#7769df" stopOpacity="0" />
+                </linearGradient>
+              </defs>
+              <path d="M0 70 C28 64 34 47 62 52 S101 67 126 43 S163 51 185 29 S228 41 248 18 S281 24 300 8 V86 H0 Z" fill="url(#overview-chart-fill)" />
+              <motion.path
+                d="M0 70 C28 64 34 47 62 52 S101 67 126 43 S163 51 185 29 S228 41 248 18 S281 24 300 8"
+                fill="none"
+                stroke="#7264d8"
+                strokeWidth="3"
+                strokeLinecap="round"
+                initial={{ pathLength: 0 }}
+                animate={{ pathLength: 1 }}
+                transition={{ duration: 1.15, delay: 0.32, ease: pageEase }}
+              />
+              <motion.circle cx="248" cy="18" r="4" fill="#47b79b" initial={{ scale: 0 }} animate={{ scale: 1 }} transition={{ type: 'spring', delay: 1.15 }} />
+            </svg>
+            <div className="overview-pulse-footer"><span><i /> A clearer view of work</span><span>AT A GLANCE</span></div>
+          </motion.div>
+          <motion.div
+            className="overview-hero-float"
+            initial={{ opacity: 0, y: 8, scale: 0.94 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            transition={{ type: 'spring', stiffness: 220, damping: 20, delay: 0.46 }}
+          >
+            <span className="overview-float-icon">↗</span>
+            <span><strong>{progress}%</strong><small>average progress</small></span>
+          </motion.div>
+        </motion.div>
+      </section>
       <section className={`stat-grid ${role === 'Admin' ? 'admin-dashboard-stat-grid' : ''}`} aria-label="Workspace statistics">
-        <StatCard label="Total projects" value={projects.length} icon="▦" tone="blue" detail={`${active} currently active`} />
-        <StatCard label={role === 'Employee' ? 'Assigned tasks' : role === 'Manager' ? 'Tasks in progress' : 'Members'} value={role === 'Employee' ? totalTasks : role === 'Manager' ? (taskCounts.find((item) => item.label === 'InProgress')?.value || 0) : summary?.totalUsers ?? '—'} icon={role === 'Employee' || role === 'Manager' ? '✓' : '♙'} tone="violet" detail={role === 'Admin' ? 'Active members' : 'Across your projects'} />
-        {role === 'Admin' && <StatCard label="Project Managers" value={summary?.totalProjectManagers ?? '—'} icon="♙" tone="violet" detail="Active accounts" />}
-        <StatCard label="Overdue projects" value={summary?.overdueProjects ?? projects.filter((project) => projectDeadlineInfo(project)?.kind === 'overdue').length} icon="!" tone="orange" detail="Past their deadline" />
-        <StatCard label="Average progress" value={`${progress}%`} icon="◴" tone="green" detail="Across visible projects" />
-        {role !== 'Admin' && <StatCard label="Tasks in review" value={reviewTasks} icon="↗" tone="orange" detail={role === 'Employee' ? 'Submitted for review' : 'Awaiting review'} />}
+        <StatCard label="Total projects" value={projects.length} icon="▦" tone="blue" detail={`${active} currently active`} index={0} />
+        <StatCard label={role === 'Employee' ? 'Assigned tasks' : role === 'Manager' ? 'Tasks in progress' : 'Members'} value={role === 'Employee' ? totalTasks : role === 'Manager' ? (taskCounts.find((item) => item.label === 'InProgress')?.value || 0) : summary?.totalUsers ?? '—'} icon={role === 'Employee' || role === 'Manager' ? '✓' : '♙'} tone="violet" detail={role === 'Admin' ? 'Active members' : 'Across your projects'} index={1} />
+        {role === 'Admin' && <StatCard label="Project Managers" value={summary?.totalProjectManagers ?? '—'} icon="♙" tone="violet" detail="Active accounts" index={2} />}
+        <StatCard label="Overdue projects" value={summary?.overdueProjects ?? overdueProjects} icon="!" tone="orange" detail="Past their deadline" index={role === 'Admin' ? 3 : 2} />
+        <StatCard label="Average progress" value={`${progress}%`} icon="◴" tone="green" detail="Across visible projects" index={role === 'Admin' ? 4 : 3} />
+        {role !== 'Admin' && <StatCard label="Tasks in review" value={reviewTasks} icon="↗" tone="orange" detail={role === 'Employee' ? 'Submitted for review' : 'Awaiting review'} index={4} />}
       </section>
       <section className="content-grid">
         <div className="panel project-panel">
@@ -907,30 +902,63 @@ function Overview({ summary, projects, role, onOpenProject, onNavigate }) {
           {recent.length ? <div className="project-list">{recent.map((project) => <ProjectRow key={project.id} project={project} onClick={() => onOpenProject(project)} />)}</div> : <EmptyState title="No projects yet" detail="Projects you can access will show up here." />}
         </div>
         <div className="panel focus-panel">
-          <div className="panel-heading"><div><h2>Workspace snapshot</h2><p>Progress at a glance</p></div><span className="snapshot-icon">✳</span></div>
+          <div className="panel-heading"><div><h2>Workspace snapshot</h2><p>Progress at a glance</p></div><span className="snapshot-icon">▥</span></div>
           <div className="snapshot-progress"><div className="snapshot-value">{progress}<small>%</small></div><span>average completion</span></div>
-          <div className="progress-track"><span style={{ width: `${progress}%` }} /></div>
+          <div className="progress-track"><motion.span initial={{ width: 0 }} animate={{ width: `${progress}%` }} transition={{ duration: 0.85, delay: 0.16, ease: pageEase }} /></div>
           <div className="snapshot-meta"><span>{active} active projects</span><span>{projects.length} total projects</span></div>
-          <div className="focus-note"><span>✦</span><p>Small steps add up. Keep tasks moving to make your team’s progress visible.</p></div>
+          <div className="focus-note"><span>↗</span><p>Small steps add up. Keep tasks moving to make your team’s progress visible.</p></div>
         </div>
       </section>
     </>
   )
 }
 
-function StatCard({ label, value, icon, tone, detail, deadlineProject }) {
-  return <article className="stat-card"><div className={`stat-icon ${tone}`}>{icon}</div><span className="stat-label">{label}</span><strong className="stat-value">{value}</strong><span className="stat-detail">{detail}</span>{deadlineProject && <ProjectDeadlineBadge project={deadlineProject} />}</article>
+function StatCard({ label, value, icon, tone, detail, index = 0, deadlineProject }) {
+  return (
+    <motion.article
+      className="stat-card"
+      initial={{ opacity: 0, y: 14, scale: 0.98 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      whileHover={{ y: -3 }}
+      transition={{ type: 'spring', stiffness: 210, damping: 24, delay: index * 0.055 }}
+    >
+      <div className={`stat-icon ${tone}`}>{icon}</div>
+      <span className="stat-label">{label}</span>
+      <motion.strong key={value} className="stat-value" initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.28 }}>{value}</motion.strong>
+      <span className="stat-detail">{detail}</span>
+      {deadlineProject && <ProjectDeadlineBadge project={deadlineProject} />}
+    </motion.article>
+  )
 }
 
 function ProjectsPage({ projects, search, onSearch, onOpenProject, canCreate, onCreate, projectModal, managers, busy, onCloseModal, onCreateProject }) {
   return (
     <>
-      <div className="page-heading heading-row">
+      <div className="page-heading heading-row projects-page-heading">
         <div><div className="eyebrow">PLAN AND TRACK</div><h1>{canCreate ? 'Projects' : 'My Projects'}</h1><p>Keep plans, people, and progress in one place.</p></div>
         {canCreate && <button className="button button-primary" onClick={onCreate}><span>＋</span> New project</button>}
       </div>
-      <div className="toolbar"><label className="search-box"><span>⌕</span><input aria-label="Search projects" value={search} onChange={(event) => onSearch(event.target.value)} placeholder="Search projects…" /></label><span className="result-count">{projects.length} {projects.length === 1 ? 'project' : 'projects'}</span></div>
-      {projects.length ? <div className="projects-grid">{projects.map((project) => <ProjectCard key={project.id} project={project} onClick={() => onOpenProject(project)} />)}</div> : <EmptyState title="No matching projects" detail={search ? 'Try changing your search.' : 'Projects you can access will show up here.'} />}
+      <div className="toolbar projects-toolbar">
+        <label className="search-box"><span aria-hidden="true"><svg viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5.5" /><path d="m13 13 4 4" /></svg></span><input aria-label="Search projects" value={search} onChange={(event) => onSearch(event.target.value)} placeholder="Search projects…" /></label>
+        <span className="result-count"><span className="results-count-mark" aria-hidden="true">▦</span><strong>{projects.length}</strong>{' '}{projects.length === 1 ? 'project' : 'projects'}</span>
+      </div>
+      {projects.length ? (
+        <motion.div className="projects-grid" variants={gridVariants} initial="hidden" animate="visible">
+          {projects.map((project) => (
+            <motion.div
+              key={project.id}
+              className="project-card-motion"
+              layout
+              variants={gridItemVariants}
+              whileHover={{ y: -4 }}
+              whileTap={{ scale: 0.99 }}
+              transition={{ layout: { duration: 0.3, ease: pageEase }, y: { type: 'spring', stiffness: 400, damping: 28 }, scale: { duration: 0.12 } }}
+            >
+              <ProjectCard project={project} onClick={() => onOpenProject(project)} />
+            </motion.div>
+          ))}
+        </motion.div>
+      ) : <EmptyState title="No matching projects" detail={search ? 'Try changing your search.' : 'Projects you can access will show up here.'} />}
       {projectModal && <Modal title="Create a project" onClose={onCloseModal}><ProjectForm managers={managers} busy={busy} onSubmit={onCreateProject} /></Modal>}
     </>
   )
@@ -942,10 +970,12 @@ function ProjectDeadlineExtensionForm({ project, busy, onSubmit }) {
   const tomorrow = addDateDays(utcDateString(), 1)
   const dayAfterCurrentDeadline = addDateDays(project.endDate.slice(0, 10), 1)
   const minDate = tomorrow > dayAfterCurrentDeadline ? tomorrow : dayAfterCurrentDeadline
+
   function submit(event) {
     event.preventDefault()
     onSubmit({ reason: reason.trim(), proposedDeadline })
   }
+
   return <form className="form-stack" onSubmit={submit}>
     <p className="muted-copy">Current deadline: {formatDate(project.endDate)}. Admin approval is required to change it.</p>
     <label>Proposed deadline<input type="date" min={minDate} value={proposedDeadline} onChange={(event) => setProposedDeadline(event.target.value)} required /></label>
@@ -956,36 +986,59 @@ function ProjectDeadlineExtensionForm({ project, busy, onSubmit }) {
 
 function DeadlineExtensionRequestsPage({ requests, error, loading, busy, onRefresh, onReview }) {
   return <>
-    <div className="page-heading heading-row"><div><div className="eyebrow">PROJECT DEADLINES</div><h1>Deadline extension requests</h1><p>Review proposed project deadline changes from Project Managers.</p></div><button className="button button-secondary" disabled={loading} onClick={onRefresh}>{loading ? 'Refreshing…' : 'Refresh'}</button></div>
+    <div className="page-heading heading-row">
+      <div><div className="eyebrow">PROJECT DEADLINES</div><h1>Deadline extension requests</h1><p>Review proposed project deadline changes from Project Managers.</p></div>
+      <button className="button button-secondary" disabled={loading} onClick={onRefresh}>{loading ? 'Refreshing…' : 'Refresh'}</button>
+    </div>
     {error && <div className="alert alert-error" role="alert">{error}</div>}
     {requests.length ? <div className="deadline-request-list">{requests.map((request) => <article className="panel deadline-request-card" key={request.id}>
       <div className="deadline-request-heading"><div><h2>{request.projectName}</h2><p>Managed by {request.managerName} · Requested by {request.requestedBy}</p></div><span className="deadline-request-status extension-pending">Pending</span></div>
-      <div className="deadline-request-dates"><span><small>Current deadline</small><strong>{formatDate(request.originalDeadline)}</strong></span><span><small>Proposed deadline</small><strong>{formatDate(request.proposedDeadline)}</strong></span><span><small>Requested</small><strong>{formatDate(request.requestedAt)}</strong></span></div>
+      <div className="deadline-request-dates">
+        <span><small>Current deadline</small><strong>{formatDate(request.originalDeadline)}</strong></span>
+        <span><small>Proposed deadline</small><strong>{formatDate(request.proposedDeadline)}</strong></span>
+        <span><small>Requested</small><strong>{formatDate(request.requestedAt)}</strong></span>
+      </div>
       <p className="deadline-request-reason">{request.reason}</p>
-      <div className="table-actions"><button className="approve-button" disabled={busy} onClick={() => onReview(request.id, true)}>Approve</button><button className="reject-button" disabled={busy} onClick={() => onReview(request.id, false)}>Reject</button></div>
-    </article>)}</div> : loading ? <div className="panel empty-request-panel"><EmptyState title="Loading requests" detail="Checking for pending deadline extensions." /></div> : error ? null : <div className="panel empty-request-panel"><EmptyState title="No pending requests" detail="New deadline extension requests will appear here." /></div>}
+      <div className="table-actions">
+        <button className="approve-button" disabled={busy} onClick={() => onReview(request.id, true)}>Approve</button>
+        <button className="reject-button" disabled={busy} onClick={() => onReview(request.id, false)}>Reject</button>
+      </div>
+    </article>)}</div> : loading
+      ? <div className="panel empty-request-panel"><EmptyState title="Loading requests" detail="Checking for pending deadline extensions." /></div>
+      : error ? null : <div className="panel empty-request-panel"><EmptyState title="No pending requests" detail="New deadline extension requests will appear here." /></div>}
   </>
 }
 
 function ProjectCard({ project, onClick }) {
   return (
-    <button className="project-card" onClick={onClick}>
-      <div className="project-card-top"><span className="project-symbol">✳</span><StatusPill value={PROJECT_STATUS[project.status]} /><span className="card-arrow">↗</span></div>
-      <h3>{project.name}</h3><p className="project-card-manager">Managed by {project.managerName}</p>
-      <div className="project-card-meta"><span>◷ &nbsp;Due {formatDate(project.endDate)}</span><span>♙ &nbsp;{project.memberCount} members</span></div>
-      <ProjectDeadlineBadge project={project} />
-      <div className="project-progress-label"><span>Progress</span><strong>{project.progress}%</strong></div>
-      <div className="progress-track"><span style={{ width: `${project.progress}%` }} /></div>
-    </button>
+    <GlareHover className="project-card-glare" height="auto" borderRadius="20px" glareOpacity={0.2} glareSize={24}>
+      <button className="project-card" onClick={onClick}>
+        <div className="project-card-top"><ProjectMark /><StatusPill value={PROJECT_STATUS[project.status]} /><span className="card-arrow">↗</span></div>
+        <h3>{project.name}</h3><p className="project-card-manager">Managed by {project.managerName}</p>
+        <div className="project-card-meta">
+          <span><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="10" rx="2" /><path d="M5 2.5v2M11 2.5v2M2.5 6.5h11" /></svg>Due {formatDate(project.endDate)}</span>
+          <span><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="6" cy="5" r="2.3" /><path d="M1.8 13c.3-2.2 1.8-3.4 4.2-3.4s3.9 1.2 4.2 3.4M10.2 3.1a2.1 2.1 0 0 1 0 4.1M11 9.8c1.8.2 2.8 1.2 3.1 3.2" /></svg>{project.memberCount} members</span>
+        </div>
+        <ProjectDeadlineBadge project={project} />
+        <div className="project-progress-label"><span>Progress</span><strong>{project.progress}%</strong></div>
+        <div className="progress-track"><motion.span initial={{ width: 0 }} animate={{ width: `${project.progress}%` }} transition={{ duration: 0.8, delay: 0.12, ease: pageEase }} /></div>
+      </button>
+    </GlareHover>
   )
+}
+
+function ProjectMark() {
+  return <span className="project-symbol" aria-hidden="true">
+    <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="4" /><path d="M4 10h16M10 10v10" /></svg>
+  </span>
 }
 
 function ProjectRow({ project, onClick }) {
   return (
     <button className="project-row" onClick={onClick}>
-      <span className="project-symbol">✳</span>
+      <ProjectMark />
       <span className="row-project-name"><strong>{project.name}</strong><small>{project.managerName}</small><ProjectDeadlineBadge project={project} /></span>
-      <span className="row-progress"><span className="progress-track"><span style={{ width: `${project.progress}%` }} /></span><small>{project.progress}%</small></span>
+      <span className="row-progress">      <span className="progress-track"><motion.span initial={{ width: 0 }} animate={{ width: `${project.progress}%` }} transition={{ duration: 0.8, delay: 0.12, ease: pageEase }} /></span><small>{project.progress}%</small></span>
       <StatusPill value={PROJECT_STATUS[project.status]} />
       <span className="row-chevron">›</span>
     </button>
@@ -993,54 +1046,47 @@ function ProjectRow({ project, onClick }) {
 }
 
 function ProjectView({
-  project, projectError, onDismissProjectError, detail, tasks, stats, history, people, teamRosterLoading, managers, teamLeads, teams, deadlineExtensions, deadlineExtensionsLoading, selectedTask, role, session, busy, projectLoading,
-  canEditProject, onBack, onEditProject, onAddTask, onAddTeam, onOpenTask, onCloseTask,
-  onCreateTask, onCreateTeam, onUpdateTeam, onUpdateTask, onReviewTask,
-  onReportBug, onResolveBug, onConfirmBug, onOpenBug,
+  project, detail, tasks, stats, history, people, managers, teamLeads, teams, deadlineExtensions, deadlineExtensionsLoading, selectedTask, role, session, busy, projectLoading,
+  canEditProject, onBack, onEditProject, onAddTask, onAddTeam, onAddMember, onOpenTask, onCloseTask, onAddMemberToProject,
+  onRemoveMember, onCreateTask, onCreateTeam, onUpdateTeam, onUpdateTask, onReviewTask, onReportBug, onResolveBug, onConfirmBug, onOpenBug,
   onUploadTaskFile, onDownloadTaskFile, onUpdateProject, onRequestDeadlineExtension, onCreateDeadlineExtension,
-  deadlineExtensionModal, editProjectModal, taskModal, teamModal, onCloseModal,
+  editProjectModal, deadlineExtensionModal, taskModal, teamModal, memberModal, onCloseModal,
 }) {
   const activeProject = project.status === 1
   const isAdmin = role === 'Admin'
-  const canCreateTask = activeProject && role === 'TeamLead'
+  const canCreateTask = activeProject && (role === 'TeamLead' || role === 'Employee')
   const canManageTeam = activeProject && (role === 'Admin' || role === 'Manager')
-  const canEditTeam = activeProject && ['Manager', 'TeamLead', 'Employee', 'QATester'].includes(role)
-  const [deadlineRequestSent, setDeadlineRequestSent] = useState(false)
-  const hasPendingDeadlineRequest = deadlineRequestSent ||
-    deadlineExtensions.some((request) => request.status === 1)
+  const hasPendingDeadlineRequest = deadlineExtensions.some((request) => request.status === 1)
+  const memberIds = new Set((detail?.members || []).map((member) => member.userId))
+  const availablePeople = people.filter((person) => person.role === 3 && !memberIds.has(person.id))
   const taskAssignees = [...new Map(teams.flatMap((team) => team.members)
     .filter((member) => member.isActive)
     .map((member) => [member.userId, member])).values()]
 
-  async function submitDeadlineExtension(values) {
-    const success = await onCreateDeadlineExtension(values)
-    if (success) setDeadlineRequestSent(true)
-    return success
-  }
-
   return (
     <>
       <button className="back-link" onClick={onBack}>← &nbsp;All projects</button>
-      {projectError && <div className="alert alert-error" role="alert"><span>{projectError}</span><button onClick={onDismissProjectError} aria-label="Dismiss project error">×</button></div>}
       <div className="page-heading project-detail-heading">
         <div><div className="eyebrow">PROJECT DETAILS</div><h1>{project.name}</h1><p>{detail?.description || 'No project description has been added.'}</p></div>
         <div className="project-heading-actions">{canEditProject && <button className="button button-secondary button-small" disabled={!detail} onClick={onEditProject}>Edit project</button>}<StatusPill value={PROJECT_STATUS[project.status]} /></div>
       </div>
       <section className={`detail-stat-grid ${role === 'Admin' ? 'admin-detail-stat-grid' : ''}`}>
-        <StatCard label="Completion" value={`${stats?.progress ?? project.progress}%`} icon="◴" tone="green" detail="Tasks marked done" />
-        <StatCard label={role === 'Admin' ? 'Members' : 'Team members'} value={stats?.memberCount ?? project.memberCount} icon="♙" tone="violet" detail={`Managed by ${project.managerName}`} />
-        {role !== 'Admin' && <StatCard label="Files shared" value={stats?.fileCount ?? 0} icon="▤" tone="blue" detail="Project resources" />}
-        <StatCard label="Target date" value={project.endDate ? formatDate(project.endDate) : '—'} icon="◷" tone="orange" detail="Project deadline" deadlineProject={project} />
+        <StatCard label="Completion" value={`${stats?.progress ?? project.progress}%`} icon="◴" tone="green" detail="Tasks marked done" index={0} />
+        <StatCard label={role === 'Admin' ? 'Members' : 'Team members'} value={stats?.memberCount ?? project.memberCount} icon="♙" tone="violet" detail={`Managed by ${project.managerName}`} index={1} />
+        {role !== 'Admin' && <StatCard label="Files shared" value={stats?.fileCount ?? 0} icon="▤" tone="blue" detail="Project resources" index={2} />}
+        <StatCard label="Target date" value={project.endDate ? formatDate(project.endDate) : '—'} icon="◷" tone="orange" detail="Project deadline" index={role === 'Admin' ? 2 : 3} deadlineProject={project} />
       </section>
-      {role === 'Manager' && <section className="panel deadline-extension-panel">
-        <div className="panel-heading">
-          <div><h2>Deadline extensions</h2><p>Original deadline: {formatDate(project.originalEndDate || project.endDate)}</p></div>
-          {project.status !== 2 && project.endDate && <button className="button button-secondary button-small" disabled={busy || projectLoading || deadlineExtensionsLoading || hasPendingDeadlineRequest} onClick={onRequestDeadlineExtension}>{hasPendingDeadlineRequest ? 'Already requested' : 'Request extension'}</button>}
+      {(deadlineExtensionsLoading || deadlineExtensions.length > 0 || (role === 'Manager' && activeProject && project.endDate)) && <section className="panel deadline-extension-panel">
+        <div className="panel-heading"><div><h2>Deadline extensions</h2><p>Review the history of proposed project deadline changes.</p></div>
+          {role === 'Manager' && activeProject && project.endDate && !hasPendingDeadlineRequest && <button className="button button-secondary button-small" disabled={deadlineExtensionsLoading} onClick={onRequestDeadlineExtension}>Request extension</button>}
         </div>
-        {deadlineExtensions.length ? <div className="deadline-extension-list">{deadlineExtensions.map((request) => <article className="deadline-extension-item" key={request.id}>
-        <div><strong>{formatDate(request.originalDeadline)} → {formatDate(request.proposedDeadline)}</strong><p>{request.reason}</p><small>Requested {formatDate(request.requestedAt)}</small></div>
-        <span className={`deadline-request-status ${request.status === 1 ? 'extension-pending' : request.status === 2 ? 'extension-approved' : 'extension-rejected'}`}>{request.status === 1 ? 'Pending' : request.status === 2 ? 'Approved' : 'Rejected'}</span>
-        </article>)}</div> : <p className="muted-copy">No deadline extension requests yet.</p>}
+        {deadlineExtensionsLoading ? <div className="loading-state"><span className="spinner" />Loading deadline history…</div>
+          : deadlineExtensions.length ? <div className="deadline-extension-list">{deadlineExtensions.map((request) => (
+            <article className="deadline-extension-item" key={request.id}>
+              <div><strong>{formatDate(request.originalDeadline)} → {formatDate(request.proposedDeadline)}</strong><p>{request.reason}</p><small>Requested by {request.requestedBy} · {formatDate(request.requestedAt)}{request.reviewedBy ? ` · Reviewed by ${request.reviewedBy}` : ''}</small></div>
+              <span className={`deadline-request-status extension-${request.status === 1 ? 'pending' : request.status === 2 ? 'approved' : 'rejected'}`}>{request.status === 1 ? 'Pending' : request.status === 2 ? 'Approved' : 'Rejected'}</span>
+            </article>
+          ))}</div> : <p className="muted-copy">No deadline extension requests yet.</p>}
       </section>}
       <section className={isAdmin ? 'admin-project-content' : 'content-grid detail-grid'}>
         <div className={isAdmin ? 'panel project-members-panel' : 'panel task-panel'}>
@@ -1048,28 +1094,27 @@ function ProjectView({
             <div className="panel-heading"><div><h2>Tasks</h2></div>{canCreateTask && <button className="button button-primary button-small" disabled={projectLoading} onClick={onAddTask}><span>＋</span> Add task</button>}</div>
             {projectLoading ? <div className="loading-state"><span className="spinner" />Loading project…</div> : <ProjectTaskList tasks={tasks} canCreateTask={canCreateTask} showFilters={role === 'TeamLead'} onOpenTask={onOpenTask} />}
           </>}
-          {isAdmin && <div className="team-section">
+          <div className="team-section">
             <div className="subheading">
-              <h3>Project members</h3><span>{detail?.members?.length || 0}</span>
+              <h3>{role === 'Admin' ? 'Project members' : 'Project team'}</h3><span>{detail?.members?.length || 0}</span>
+              {canManageTeam && role === 'Manager' && <button className="text-button" disabled={projectLoading} onClick={onAddMember}>＋ Add employee</button>}
             </div>
-            {detail?.members?.length ? <div className="member-list">{detail.members.map((member) => <div className="member-row" key={member.userId}><span className="avatar">{initials(member.fullName)}</span><span><strong>{member.fullName}</strong><small>{member.designation || member.email}</small></span><span className="member-date">{formatDate(member.joinedAt)}</span></div>)}</div> : <p className="muted-copy">No members have been added to this project.</p>}
-          </div>}
-          {role === 'Manager' && <div className="team-section">
-            <div className="subheading"><h3>Project team</h3><span>{teams.length}</span>{canManageTeam && teams.length === 0 && <button className="text-button" disabled={projectLoading || teamRosterLoading} onClick={onAddTeam}>＋ Create team</button>}</div>
-            {teams.length ? <div className="team-card-list">{teams.map((team) => <TeamSummaryCard key={team.id} team={team} canEdit={canEditTeam} editDisabled={teamRosterLoading} allowResources people={people} teamLeads={teamLeads} busy={busy} onUpdate={onUpdateTeam} onDownload={onDownloadTaskFile} />)}</div> : <p className="muted-copy">{canManageTeam ? 'Create a team and assign a Team Lead and employees.' : 'No teams are assigned to you in this project.'}</p>}
-          </div>}
-          {['TeamLead', 'Employee', 'QATester'].includes(role) && <div className="team-section">
-            {teams.length ? <div className="team-card-list">{teams.map((team) => <TeamSummaryCard key={team.id} team={team} canEdit={canEditTeam} editDisabled={teamRosterLoading} people={people} teamLeads={teamLeads} busy={busy} onUpdate={onUpdateTeam} onDownload={onDownloadTaskFile} />)}</div> : <p className="muted-copy">No teams are assigned to you in this project.</p>}
+            {detail?.members?.length ? <div className="member-list">{detail.members.map((member) => <div className="member-row" key={member.userId}><span className="avatar">{initials(member.fullName)}</span><span><strong>{member.fullName}</strong><small>{member.designation || member.email}</small></span><span className="member-date">{formatDate(member.joinedAt)}</span>{canManageTeam && <button className="text-button remove-member" onClick={() => onRemoveMember(member.userId)}>Remove</button>}</div>)}</div> : <p className="muted-copy">No members have been added to this project.</p>}
+          </div>
+          {(role === 'Manager' || role === 'TeamLead' || role === 'Employee') && <div className="team-section">
+            <div className="subheading"><h3>Teams</h3><span>{teams.length}</span>{canManageTeam && role === 'Manager' && <button className="text-button" disabled={projectLoading} onClick={onAddTeam}>＋ Create team</button>}</div>
+            {teams.length ? <div className="team-card-list">{teams.map((team) => <TeamSummaryCard key={team.id} team={team} canEdit={canManageTeam && role === 'Manager'} people={people} teamLeads={teamLeads} busy={busy} onUpdate={onUpdateTeam} onDownload={onDownloadTaskFile} />)}</div> : <p className="muted-copy">{canManageTeam && role === 'Manager' ? 'Create a team and assign a Team Lead and developers.' : 'No teams are assigned to you in this project.'}</p>}
           </div>}
         </div>
         {!isAdmin && <div className="panel activity-panel"><div className="panel-heading"><div><h2>Activity</h2><p>Recent project updates</p></div></div>
           {history.length ? <div className="activity-list">{history.slice(0, 8).map((item) => <div className="activity-item" key={item.id}><span className="activity-dot" /><div><p>{item.action}</p><small>{item.performedBy} · {formatDate(item.createdAt)}</small></div></div>)}</div> : <EmptyState title="No activity yet" detail="Updates will appear here as work happens." />}
         </div>}
       </section>
-      {taskModal && canCreateTask && <Modal title="Add a task" onClose={onCloseModal}><TaskForm employees={taskAssignees} session={session} busy={busy} onSubmit={onCreateTask} /></Modal>}
+      {taskModal && canCreateTask && <Modal title="Add a task" onClose={onCloseModal}><TaskForm employees={taskAssignees.filter((member) => member.role === 3)} session={session} role={role} busy={busy} onSubmit={onCreateTask} /></Modal>}
       {teamModal && canManageTeam && role === 'Manager' && <Modal title="Create a team" onClose={onCloseModal}><TeamForm people={people} teamLeads={teamLeads} busy={busy} onSubmit={onCreateTeam} /></Modal>}
-      {deadlineExtensionModal && role === 'Manager' && <Modal title="Request deadline extension" onClose={onCloseModal}><ProjectDeadlineExtensionForm project={project} busy={busy} onSubmit={submitDeadlineExtension} /></Modal>}
+      {memberModal && canManageTeam && role === 'Manager' && <Modal title="Add developers" onClose={onCloseModal}><MemberForm people={availablePeople} busy={busy} onSubmit={onAddMemberToProject} /></Modal>}
       {editProjectModal && detail && <Modal title="Edit project" onClose={onCloseModal}><ProjectForm project={detail} managers={managers} busy={busy} onSubmit={onUpdateProject} /></Modal>}
+      {deadlineExtensionModal && <Modal title="Request a deadline extension" onClose={onCloseModal}><ProjectDeadlineExtensionForm project={project} busy={busy} onSubmit={onCreateDeadlineExtension} /></Modal>}
       {!isAdmin && selectedTask && <TaskDetailsModal
         key={selectedTask.id}
         projectId={project.id}
@@ -1143,7 +1188,7 @@ function TaskRow({ task, onOpen }) {
   )
 }
 
-function TeamSummaryCard({ team, canEdit, editDisabled, allowResources = false, people, teamLeads, busy, onUpdate, onDownload }) {
+function TeamSummaryCard({ team, canEdit, people, teamLeads, busy, onUpdate, onDownload }) {
   const [editing, setEditing] = useState(false)
   const [downloadError, setDownloadError] = useNotification()
   async function save(values) {
@@ -1160,7 +1205,7 @@ function TeamSummaryCard({ team, canEdit, editDisabled, allowResources = false, 
   }
   return (
     <article className="team-card">
-      <div className="team-card-heading"><div><strong>{team.name}</strong><small>Led by {team.teamLeadName}</small></div>{canEdit && <button className="text-button" disabled={busy || editDisabled} onClick={() => setEditing(true)}>Edit team</button>}</div>
+      <div className="team-card-heading"><div><strong>{team.name}</strong><small>Led by {team.teamLeadName}</small></div>{canEdit && <button className="text-button" onClick={() => setEditing(true)}>Edit team</button>}</div>
       <div className="team-member-chips">{team.members.map((member) => <span className="team-member-chip" key={member.userId}>{member.fullName}</span>)}</div>
       <div className="team-progress-counts"><span>{team.totalTasks} tasks</span><span>{team.reviewTasks} in review</span><span>{team.completedTasks} completed</span><span>{team.overdueTasks} overdue</span></div>
       {!!team.resources.length && <div className="task-files">
@@ -1168,12 +1213,12 @@ function TeamSummaryCard({ team, canEdit, editDisabled, allowResources = false, 
         {team.resources.map((file) => <div className="task-file" key={file.id}><span>▤</span><div><strong>{file.fileName}</strong></div><button className="text-button" onClick={() => download(file)}>Download</button></div>)}
         {downloadError && <p className="form-error" role="alert">{downloadError}</p>}
       </div>}
-      {editing && <Modal title={`Edit ${team.name}`} onClose={() => setEditing(false)}><TeamForm team={team} people={people} teamLeads={teamLeads} allowResources={allowResources} busy={busy} onSubmit={save} /></Modal>}
+      {editing && <Modal title={`Edit ${team.name}`} onClose={() => setEditing(false)}><TeamForm team={team} people={people} teamLeads={teamLeads} busy={busy} onSubmit={save} /></Modal>}
     </article>
   )
 }
 
-function TeamForm({ people, teamLeads, busy, onSubmit, team, allowResources = true }) {
+function TeamForm({ people, teamLeads, busy, onSubmit, team }) {
   const [name, setName] = useState(team?.name || '')
   const [teamLeadId, setTeamLeadId] = useState(String(team?.teamLeadId || ''))
   const [employeeIds, setEmployeeIds] = useState(() => (team?.members || []).map((member) => member.userId))
@@ -1189,8 +1234,8 @@ function TeamForm({ people, teamLeads, busy, onSubmit, team, allowResources = tr
   }
   function submit(event) {
     event.preventDefault()
-    if (allowResources && (resources.some((file) => file.size === 0 || file.size > 20_000_000) ||
-      resources.reduce((total, file) => total + file.size, 0) > 24_000_000)) {
+    if (resources.some((file) => file.size === 0 || file.size > 20_000_000) ||
+      resources.reduce((total, file) => total + file.size, 0) > 24_000_000) {
       setError('Choose nonempty files of up to 20 MB each and up to 24 MB total.')
       return
     }
@@ -1200,14 +1245,15 @@ function TeamForm({ people, teamLeads, busy, onSubmit, team, allowResources = tr
   return <form className="form-stack" onSubmit={submit}>
     <label>Team name<input value={name} onChange={(event) => setName(event.target.value)} maxLength="120" required /></label>
     <label>Team Lead<select value={teamLeadId} onChange={(event) => setTeamLeadId(event.target.value)} required><option value="">{leads.length ? 'Select a Team Lead' : 'No Team Leads available'}</option>{leads.map((person) => <option key={person.id} value={person.id}>{person.fullName}</option>)}</select></label>
-    <div><span className="field-label">Team members</span>{employees.length ? <div className="employee-picker" role="group" aria-label="Team members">{employees.map((person) => <label className="employee-option" key={person.id}><input type="checkbox" checked={employeeIds.includes(person.id)} onChange={() => toggleEmployee(person.id)} /><span><strong>{person.fullName}</strong><small>{person.email}</small></span></label>)}</div> : <p className="muted-copy">No team members are available.</p>}</div>
-    {allowResources && <label>{team ? 'Add resource files for the Team Lead' : 'Resource files for the Team Lead'}<input type="file" multiple onChange={(event) => setResources(Array.from(event.target.files))} /></label>}
+    <div><span className="field-label">Employees and QA testers</span>{employees.length ? <div className="employee-picker" role="group" aria-label="Team employees and QA testers">{employees.map((person) => <label className="employee-option" key={person.id}><input type="checkbox" checked={employeeIds.includes(person.id)} onChange={() => toggleEmployee(person.id)} /><span><strong>{person.fullName}</strong><small>{person.email}</small></span></label>)}</div> : <p className="muted-copy">No employees or QA testers are available.</p>}</div>
+    <label>{team ? 'Add resource files for the Team Lead' : 'Resource files for the Team Lead'}<input type="file" multiple onChange={(event) => setResources(Array.from(event.target.files))} /></label>
     {error && <p className="form-error" role="alert">{error}</p>}
     <FormActions busy={busy} disabled={!teamLeadId || !name.trim()} label={team ? 'Save team' : 'Create team'} />
   </form>
 }
 
-function TeamLeadDashboard({ stats, error, projects, tasks, userId, onOpenProject, onOpenTask }) {
+function TeamLeadDashboard({ stats, projects, tasks, userId, onOpenProject, onOpenTask }) {
+  const overdueProjects = projects.filter((project) => projectDeadlineInfo(project)?.kind === 'overdue').length
   const cards = [
     ['Team Members', stats?.totalTeamMembers ?? 0, '♙', 'green'],
     ['Total Tasks', stats?.totalTasks ?? tasks.length, '✓', 'orange'],
@@ -1215,15 +1261,14 @@ function TeamLeadDashboard({ stats, error, projects, tasks, userId, onOpenProjec
     ['In Progress', stats?.inProgressTasks ?? 0, '↗', 'violet'],
     ['Awaiting Review', stats?.reviewTasks ?? 0, '◎', 'orange'],
     ['Completed', stats?.completedTasks ?? 0, '✓', 'green'],
-    ['Overdue Projects', projects.filter((project) => projectDeadlineInfo(project)?.kind === 'overdue').length, '!', 'orange'],
     ['Overdue', stats?.overdueTasks ?? 0, '!', 'orange'],
+    ['Overdue Projects', overdueProjects, '◷', 'orange'],
   ]
   const reviewTasks = tasks.filter((task) => task.status === 4 && task.assignedToId !== userId)
   return (
     <>
       <div className="page-heading"><div><div className="eyebrow">TEAM LEAD DASHBOARD</div><h1>Your teams at a glance</h1><p>Coordinate your teams, assign work and review submitted tasks.</p></div></div>
-      {error && <div className="alert alert-error" role="alert">{error}</div>}
-      <section className="stat-grid team-lead-stat-grid" aria-label="Team Lead statistics">{cards.map(([label, value, icon, tone]) => <StatCard key={label} label={label} value={value} icon={icon} tone={tone} detail={label === 'Overdue' ? 'Past deadline' : 'Current workload'} />)}</section>
+      <section className="stat-grid team-lead-stat-grid" aria-label="Team Lead statistics">{cards.map(([label, value, icon, tone], index) => <StatCard key={label} label={label} value={value} icon={icon} tone={tone} detail={label === 'Overdue' ? 'Past deadline' : 'Current workload'} index={index} />)}</section>
       <section className="content-grid">
         <div className="panel project-panel"><div className="panel-heading"><div><h2>My projects</h2><p>Projects with teams assigned to you</p></div></div>
           {projects.length ? <div className="project-list">{projects.map((project) => <ProjectRow key={project.id} project={project} onClick={() => onOpenProject(project)} />)}</div> : <EmptyState title="No assigned projects" detail="Projects assigned to your teams will appear here." />}
@@ -1236,11 +1281,10 @@ function TeamLeadDashboard({ stats, error, projects, tasks, userId, onOpenProjec
   )
 }
 
-function TeamLeadTasksPage({ tasks, error, onOpenTask }) {
+function TeamLeadTasksPage({ tasks, onOpenTask }) {
   return (
     <>
       <div className="page-heading"><div><div className="eyebrow">REVIEW QUEUE</div><h1>Tasks awaiting review</h1></div></div>
-      {error && <div className="alert alert-error" role="alert">{error}</div>}
       <div className="panel task-panel"><div className="task-list">
         {tasks.length ? tasks.map((task) => <TaskRow key={task.id} task={task} onOpen={() => onOpenTask(task)} />) : <EmptyState title="No tasks awaiting review" detail="Submitted tasks will show here." />}
       </div></div>
@@ -1525,19 +1569,45 @@ function AccountMenu({ displayName, role, onProfile, onLogout, sidebar = false }
     trigger.current?.focus()
   }
 
-  return <div className={sidebar ? 'account-menu sidebar-account-menu' : 'account-menu'} ref={menu} onKeyDown={handleEscape}
+  return <div className={sidebar ? 'account-menu sidebar-account-menu' : 'account-menu topbar-account-menu'} ref={menu} onKeyDown={handleEscape}
     onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false) }}>
-    <button ref={trigger} type="button" className={sidebar ? 'profile-button' : 'avatar avatar-small account-avatar'}
+    <motion.button ref={trigger} type="button" className={sidebar ? 'profile-button' : 'account-trigger'}
       aria-label={`Account menu for ${displayName}`} aria-expanded={open} aria-controls={open ? menuId : undefined}
+      aria-haspopup="true"
+      whileHover={{ y: -1 }}
+      whileTap={{ scale: 0.98 }}
+      transition={{ type: 'spring', stiffness: 380, damping: 26 }}
       onClick={() => setOpen((current) => !current)}>
-      {sidebar ? <><span className="avatar">{initials(displayName)}</span>
+      {sidebar ? <><span className="avatar account-avatar-icon">{initials(displayName)}</span>
         <span className="profile-text"><strong>{displayName}</strong><small>{ROLE_NAMES[role]}</small></span></>
-        : initials(displayName)}
-    </button>
-    {open && <div className="account-options" id={menuId}>
-      <button type="button" onClick={() => { setOpen(false); onProfile() }}>Profile</button>
-      <button type="button" onClick={() => { setOpen(false); onLogout() }}>Log out</button>
-    </div>}
+        : <>
+          <span className="avatar account-avatar-icon">{initials(displayName)}</span>
+          <span className="account-trigger-copy"><strong>{displayName}</strong><small>{ROLE_NAMES[role]}</small></span>
+          <span className={`account-trigger-chevron ${open ? 'is-open' : ''}`} aria-hidden="true">⌄</span>
+        </>}
+    </motion.button>
+    <AnimatePresence initial={false}>
+      {open && <motion.div
+        className="account-options"
+        id={menuId}
+        initial={{ opacity: 0, y: 8, scale: 0.97 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        exit={{ opacity: 0, y: 5, scale: 0.98 }}
+        transition={{ duration: 0.16, ease: pageEase }}
+      >
+        <div className="account-options-heading">
+          <span className="avatar account-menu-avatar">{initials(displayName)}</span>
+          <span><strong>{displayName}</strong><small>{ROLE_NAMES[role]}</small></span>
+        </div>
+        <span className="account-menu-divider" />
+        <motion.button type="button" whileHover={{ x: 2 }} onClick={() => { setOpen(false); onProfile() }}>
+          <span className="account-option-icon">◎</span><span>Profile & settings</span><span className="account-option-arrow">↗</span>
+        </motion.button>
+        <motion.button className="account-option-logout" type="button" whileHover={{ x: 2 }} onClick={() => { setOpen(false); onLogout() }}>
+          <span className="account-option-icon"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8 3H4.5A1.5 1.5 0 0 0 3 4.5v11A1.5 1.5 0 0 0 4.5 17H8M11 6l4 4-4 4M7 10h8" /></svg></span><span>Log out</span>
+        </motion.button>
+      </motion.div>}
+    </AnimatePresence>
   </div>
 }
 
@@ -1578,51 +1648,60 @@ function ProfilePage({ session, displayName }) {
   }
 
   return <>
-    <div className="page-heading"><h1>Profile</h1></div>
-    <section className="panel profile-card">
-      <span className="avatar">{initials(displayName)}</span>
-      <div>
-        <h2>{session.role === 'Admin' ? displayName : profile?.fullName || displayName}</h2>
-        <p>{profile?.email || session.email}</p>
+    <div className="profile-page-heading">
+      <div><div className="eyebrow">ACCOUNT</div><h1>Profile & security</h1><p>Manage your account details and keep your workspace access secure.</p></div>
+      <span className="profile-overview-tag"><span /> ACCOUNT OVERVIEW</span>
+    </div>
+    <div className="profile-page-grid">
+      <motion.section className="panel profile-card" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.35, ease: pageEase }}>
+        <div className="profile-cover"><span className="profile-cover-orbit" /></div>
+        <div className="profile-identity">
+          <span className="avatar profile-avatar">{initials(displayName)}</span>
+          <span className="profile-role-chip">{ROLE_NAMES[profile?.role ?? session.role]}</span>
+          <h2>{session.role === 'Admin' ? displayName : profile?.fullName || displayName}</h2>
+          <p>{profile?.email || session.email}</p>
+        </div>
         <dl className="profile-details">
-          <div><dt>Role</dt><dd>{ROLE_NAMES[profile?.role ?? session.role]}</dd></div>
-          <div><dt>Designation</dt><dd>{profile?.designation || '—'}</dd></div>
+          <div><dt>ROLE</dt><dd>{ROLE_NAMES[profile?.role ?? session.role]}</dd></div>
+          <div><dt>DESIGNATION</dt><dd>{profile?.designation || 'Not specified'}</dd></div>
         </dl>
-      </div>
-    </section>
-    <section className="panel password-panel">
-      <h2>Change password</h2>
-      <form className="form-stack" onSubmit={changePassword}>
-        <label>Current password<input type="password" name="currentPassword" autoComplete="current-password" required /></label>
-        <label>New password<input type="password" name="newPassword" autoComplete="new-password" minLength={8} required /></label>
-        <label>Confirm new password<input type="password" name="confirmPassword" autoComplete="new-password" required /></label>
-        {error && <p className="form-error" role="alert">{error}</p>}
-        {notice && <p className="alert alert-success" role="status">{notice}</p>}
-        <FormActions busy={busy} label="Change password" />
-      </form>
-    </section>
+        <div className="profile-card-footer"><span className="profile-footer-mark">◫</span><span>Workspace identity</span><span>Personal details</span></div>
+      </motion.section>
+      <motion.section className="panel password-panel" initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4, delay: 0.08, ease: pageEase }}>
+        <div className="password-panel-heading">
+          <span className="security-icon">⌑</span>
+          <div><div className="eyebrow">ACCOUNT SECURITY</div><h2>Change password</h2><p>Choose a strong password you don't use elsewhere.</p></div>
+        </div>
+        <form className="form-stack" onSubmit={changePassword}>
+          <label>Current password<input type="password" name="currentPassword" autoComplete="current-password" required /></label>
+          <label>New password<input type="password" name="newPassword" autoComplete="new-password" minLength={8} required /></label>
+          <label>Confirm new password<input type="password" name="confirmPassword" autoComplete="new-password" required /></label>
+          {error && <p className="form-error" role="alert">{error}</p>}
+          {notice && <p className="alert alert-success" role="status">{notice}</p>}
+          <FormActions busy={busy} label="Update password" />
+        </form>
+      </motion.section>
+    </div>
   </>
 }
 
-function TaskDetailsModal({ projectId, task, session, activeProject, busy, onClose, onUpdate, onReview,
-  onReportBug, onResolveBug, onConfirmBug, onOpenBug, onUploadFile, onDownloadFile }) {
+function TaskDetailsModal({ projectId, task, session, activeProject, busy, onClose, onUpdate, onReview, onReportBug, onResolveBug, onConfirmBug, onOpenBug, onUploadFile, onDownloadFile }) {
   const [files, setFiles] = useState(null)
   const [filesError, setFilesError] = useNotification()
   const [fileBusy, setFileBusy] = useState(false)
   const [fileError, setFileError] = useNotification()
   const [bugs, setBugs] = useState(null)
-  const [bugsError, setBugsError] = useState('')
+  const [bugsError, setBugsError] = useNotification()
   const [showBugForm, setShowBugForm] = useState(false)
   const [resolutionBugId, setResolutionBugId] = useState(null)
   const [confirmBugId, setConfirmBugId] = useState(null)
   const { id, role, token } = session
   const isManager = role === 'Manager'
   const isTeamLead = role === 'TeamLead'
-  const isDeveloper = role === 'Employee'
   const isQA = role === 'QATester'
-  const isEmployee = role === 'Employee' && task.assignedToId === id
+  const isDeveloper = role === 'Employee' && task.assignedToId === id
   const isAssignedLead = isTeamLead && task.assignedToId === id
-  const canWork = activeProject && (isEmployee || isAssignedLead)
+  const canWork = activeProject && (isDeveloper || isAssignedLead)
   const canReview = activeProject && (isManager || (isTeamLead && !isAssignedLead)) && task.status === 4
 
   useEffect(() => {
@@ -1633,29 +1712,22 @@ function TaskDetailsModal({ projectId, task, session, activeProject, busy, onClo
     return () => { active = false }
   }, [projectId, setFilesError, task.id, token])
 
-  const refreshBugs = useCallback(async () => {
+  async function refreshBugs() {
     try {
       setBugs(await api(`/projects/${projectId}/tasks/${task.id}/bugs`, { token }))
       setBugsError('')
     } catch (requestError) {
       setBugsError(requestError.message)
     }
-  }, [projectId, task.id, token])
+  }
 
   useEffect(() => {
     let active = true
     api(`/projects/${projectId}/tasks/${task.id}/bugs`, { token })
-      .then((rows) => {
-        if (active) {
-          setBugs(rows)
-          setBugsError('')
-        }
-      })
-      .catch((requestError) => {
-        if (active) setBugsError(requestError.message)
-      })
+      .then((rows) => { if (active) { setBugs(rows); setBugsError('') } })
+      .catch((requestError) => { if (active) setBugsError(requestError.message) })
     return () => { active = false }
-  }, [projectId, task.id, token])
+  }, [projectId, setBugsError, task.id, token])
 
   async function uploadFile(event) {
     const file = event.target.files?.[0]
@@ -1766,22 +1838,21 @@ function TaskDetailsModal({ projectId, task, session, activeProject, busy, onClo
           {filesError && <p className="alert alert-error">{filesError}</p>}
           {fileError && <p className="alert alert-error">{fileError}</p>}
           {files === null ? <p className="muted-copy">Loading files…</p> : files.length ? <div className="task-files">{files.map((file) => <div className="task-file" key={file.id}><span>▤</span><div><strong>{file.fileName}</strong><small>{file.uploadedBy} · {formatDate(file.uploadedAt)}</small></div><button className="text-button" onClick={() => download(file)}>Download</button></div>)}</div> : <p className="muted-copy">No deliverables uploaded.</p>}
-          {activeProject && (isEmployee || isTeamLead) && <label className="file-upload">Upload deliverable<input type="file" disabled={fileBusy || busy} onChange={uploadFile} /></label>}
+          {activeProject && (isDeveloper || isTeamLead) && <label className="file-upload">Upload deliverable<input type="file" disabled={fileBusy || busy} onChange={uploadFile} /></label>}
         </section>
       </div>
     </Modal>
   )
 }
 
-function TeamPage({ people, loading, error, onCreate, userModal, busy, onCloseModal, onCreateUser, onToggleActive, onEdit, editingPerson, onCloseEdit, onUpdateUser }) {
+function TeamPage({ people, onCreate, userModal, busy, onCloseModal, onCreateUser, onToggleActive, onEdit, editingPerson, onCloseEdit, onUpdateUser }) {
   const [roleFilter, setRoleFilter] = useState('all')
   const filteredPeople = people.filter((person) => roleFilter === 'all' || String(person.role) === roleFilter)
   return (
     <>
-      <div className="page-heading heading-row"><div><div className="eyebrow">PEOPLE AND PERMISSIONS</div><h1>Employee Management</h1><p>Manage workspace accounts and roles.</p></div><button className="button button-primary" onClick={onCreate}><span>＋</span> Add member</button></div>
-      {error && <div className="alert alert-error" role="alert">{error}</div>}
-      <div className="panel table-panel"><div className="table-heading directory-heading"><div><h2>Workspace members</h2><p>{filteredPeople.length} of {people.length} people in your directory</p></div><label className="role-filter">Filter by role<select value={roleFilter} onChange={(event) => setRoleFilter(event.target.value)}><option value="all">All roles</option><option value="1">Admin</option><option value="2">Project Manager</option><option value="4">Team Lead</option><option value="3">Developer</option><option value="5">QA Tester</option></select></label></div>
-        {loading ? <div className="loading-state"><span className="spinner" />Loading members…</div> : filteredPeople.length ? <div className="table-wrap table-responsive"><table className="table table-hover align-middle mb-0"><thead><tr><th>Member</th><th>Role</th><th>Designation</th><th>Status</th><th>Actions</th></tr></thead><tbody>{filteredPeople.map((person) => <tr key={person.id}><td><div className="table-person"><span className="avatar">{initials(person.role === 1 ? 'Admin' : person.fullName)}</span><span><strong>{person.role === 1 ? 'Admin' : person.fullName}</strong><small>{person.email}</small></span></div></td><td><span className="role-label">{ROLE_NAMES[person.role] || person.role}</span></td><td>{person.designation || '—'}</td><td><span className={`user-state ${person.isActive ? 'enabled' : 'disabled'}`}>{person.isActive ? 'Active' : 'Inactive'}</span></td><td><div className="table-actions"><button className="text-button" disabled={busy} onClick={() => onEdit(person)}>Edit</button><button className="text-button" disabled={busy} onClick={() => onToggleActive(person)}>{person.isActive ? 'Deactivate' : 'Activate'}</button></div></td></tr>)}</tbody></table></div> : <EmptyState title="No members found" detail={people.length ? 'Try another role filter.' : 'Add a member to populate the directory.'} />}
+      <div className="page-heading heading-row"><div><div className="eyebrow">PEOPLE AND PERMISSIONS</div><h1>Member Management</h1><p>Manage workspace accounts and roles.</p></div><button className="button button-primary" onClick={onCreate}><span>＋</span> Add member</button></div>
+      <div className="panel table-panel"><div className="table-heading directory-heading"><div><h2>Workspace members</h2><p>{filteredPeople.length} of {people.length} people in your directory</p></div><label className="role-filter">Filter by role<select value={roleFilter} onChange={(event) => setRoleFilter(event.target.value)}><option value="all">All roles</option><option value="1">Admin</option><option value="2">Project Manager</option><option value="4">Team Lead</option><option value="3">Employee</option><option value="5">QA Tester</option></select></label></div>
+        <div className="table-wrap table-responsive"><table className="table table-hover align-middle mb-0"><thead><tr><th>Member</th><th>Role</th><th>Designation</th><th>Status</th><th>Actions</th></tr></thead><tbody>{filteredPeople.map((person) => <tr key={person.id}><td><div className="table-person"><span className="avatar">{initials(person.role === 1 ? 'Admin' : person.fullName)}</span><span><strong>{person.role === 1 ? 'Admin' : person.fullName}</strong><small>{person.email}</small></span></div></td><td><span className="role-label">{ROLE_NAMES[person.role] || person.role}</span></td><td>{person.designation || '—'}</td><td><span className={`user-state ${person.isActive ? 'enabled' : 'disabled'}`}>{person.isActive ? 'Active' : 'Inactive'}</span></td><td><div className="table-actions"><button className="text-button" disabled={busy} onClick={() => onEdit(person)}>Edit</button><button className="text-button" disabled={busy} onClick={() => onToggleActive(person)}>{person.isActive ? 'Deactivate' : 'Activate'}</button></div></td></tr>)}</tbody></table></div>
       </div>
       {userModal && <Modal title="Add member" onClose={onCloseModal}><UserForm busy={busy} onSubmit={onCreateUser} /></Modal>}
       {editingPerson && <Modal title="Edit member" onClose={onCloseEdit}><UserForm person={editingPerson} busy={busy} onSubmit={(values) => onUpdateUser(editingPerson.id, values)} /></Modal>}
@@ -1802,10 +1873,10 @@ function ProjectForm({ managers, busy, onSubmit, project }) {
     event.preventDefault()
     onSubmit({ ...form, managerId: Number(form.managerId), endDate: form.endDate || null, status: Number(form.status) })
   }
-  return <form className="form-stack" onSubmit={submit}><label>Project name<input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} required /></label><label>Description<textarea value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} rows="3" /></label><div className="form-row"><label>Start date<input type="date" value={form.startDate} onChange={(event) => setForm({ ...form, startDate: event.target.value })} required /></label><label>Target date<input type="date" min={form.startDate} value={form.endDate} onChange={(event) => setForm({ ...form, endDate: event.target.value })} disabled={Boolean(project?.originalEndDate || project?.endDate)} />{project && (project.originalEndDate || project.endDate) && <small className="muted-copy">Deadline changes require an approved extension request.</small>}</label></div><label>Project manager<select value={form.managerId} onChange={(event) => setForm({ ...form, managerId: event.target.value })} required><option value="">Select a manager</option>{managers.map((manager) => <option key={manager.id} value={manager.id}>{manager.fullName}</option>)}</select></label>{project && <label>Project status<select value={form.status} onChange={(event) => setForm({ ...form, status: event.target.value })}><option value="1">Active</option><option value="2">Completed</option><option value="3">On hold</option></select></label>}<FormActions busy={busy} label={project ? 'Save project' : 'Create project'} /></form>
+  return <form className="form-stack" onSubmit={submit}><label>Project name<input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} required /></label><label>Description<textarea value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} rows="3" /></label><div className="form-row"><label>Start date<input type="date" value={form.startDate} onChange={(event) => setForm({ ...form, startDate: event.target.value })} required /></label><label>Target date<input type="date" min={form.startDate} value={form.endDate} onChange={(event) => setForm({ ...form, endDate: event.target.value })} /></label></div><label>Project manager<select value={form.managerId} onChange={(event) => setForm({ ...form, managerId: event.target.value })} required><option value="">Select a manager</option>{managers.map((manager) => <option key={manager.id} value={manager.id}>{manager.fullName}</option>)}</select></label>{project && <label>Project status<select value={form.status} onChange={(event) => setForm({ ...form, status: event.target.value })}><option value="1">Active</option><option value="2">Completed</option><option value="3">On hold</option></select></label>}<FormActions busy={busy} label={project ? 'Save project' : 'Create project'} /></form>
 }
 
-function TaskForm({ employees, session, busy, onSubmit }) {
+function TaskForm({ employees, session, role, busy, onSubmit }) {
   const today = localDateString()
   const [form, setForm] = useState(() => ({ title: '', description: '', assignedToId: '', startDate: today, dueDate: '', priority: '2' }))
   function submit(event) {
@@ -1813,7 +1884,7 @@ function TaskForm({ employees, session, busy, onSubmit }) {
     onSubmit({
       title: form.title,
       description: form.description || null,
-      assignedToId: Number(form.assignedToId),
+      assignedToId: role === 'Employee' ? Number(session.id) : Number(form.assignedToId),
       startDate: form.startDate,
       dueDate: form.dueDate,
       priority: Number(form.priority),
@@ -1822,13 +1893,15 @@ function TaskForm({ employees, session, busy, onSubmit }) {
   return <form className="form-stack" onSubmit={submit}>
     <label>Task title<input value={form.title} onChange={(event) => setForm({ ...form, title: event.target.value })} placeholder="e.g. Prepare project brief" required /></label>
     <label>Description<textarea value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} rows="3" maxLength="5000" /></label>
-    <label>Assign to<select value={form.assignedToId} onChange={(event) => setForm({ ...form, assignedToId: event.target.value })} required><option value="">Select an assignee</option><option value={session.id}>{session.fullName} (you)</option>{employees.map((person) => <option key={person.userId} value={person.userId}>{person.fullName}</option>)}</select></label>
+    {role === 'Employee'
+      ? <p className="muted-copy">This task will be assigned to you.</p>
+      : <label>Assign to<select value={form.assignedToId} onChange={(event) => setForm({ ...form, assignedToId: event.target.value })} required><option value="">Select an employee</option><option value={session.id}>{session.fullName} (you)</option>{employees.map((person) => <option key={person.userId} value={person.userId}>{person.fullName}</option>)}</select></label>}
     <label>Priority<select value={form.priority} onChange={(event) => setForm({ ...form, priority: event.target.value })}><option value="1">Low</option><option value="2">Normal</option><option value="3">High</option></select></label>
     <div className="form-row">
       <label>Start date<input type="date" max={form.dueDate || undefined} value={form.startDate} onChange={(event) => setForm({ ...form, startDate: event.target.value })} required /></label>
       <label>Deadline<input type="date" min={form.startDate > today ? form.startDate : today} value={form.dueDate} onChange={(event) => setForm({ ...form, dueDate: event.target.value })} required /></label>
     </div>
-    <FormActions busy={busy} disabled={!form.assignedToId || !form.startDate || !form.dueDate} label="Create task" />
+    <FormActions busy={busy} disabled={(role !== 'Employee' && !form.assignedToId) || !form.startDate || !form.dueDate} label="Create task" />
   </form>
 }
 
@@ -1847,25 +1920,31 @@ function UserForm({ busy, onSubmit, person }) {
     if (person) {
       onSubmit({ fullName: form.fullName, role, designation: form.designation || null, isActive: form.isActive, newPassword: form.password || null })
     } else {
-      onSubmit({ fullName: form.fullName, email: form.email, password: form.password, role, designation: null })
+      onSubmit({ fullName: form.fullName, email: form.email, password: form.password, role, designation: form.designation || null })
     }
   }
+  return <form className="form-stack" onSubmit={submit}><label>Full name<input value={form.fullName} onChange={(event) => setForm({ ...form, fullName: event.target.value })} required /></label>{!person && <label>Email address<input type="email" value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} required /></label>}<div className="form-row"><label>Role<select value={form.role} onChange={(event) => setForm({ ...form, role: event.target.value })}><option value="3">Employee</option><option value="5">QA Tester</option><option value="4">Team Lead</option><option value="2">Project Manager</option>{person?.role === 1 && <option value="1">Admin</option>}</select></label><label>Designation<input value={form.designation} onChange={(event) => setForm({ ...form, designation: event.target.value })} /></label></div>{person && <label className="checkbox-label"><input type="checkbox" checked={form.isActive} onChange={(event) => setForm({ ...form, isActive: event.target.checked })} /> Active account</label>}<label>{person ? 'Reset password (optional)' : 'Temporary password'}<input type="password" minLength="8" value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} required={!person} /></label><FormActions busy={busy} label={person ? 'Save member' : 'Add member'} /></form>
+}
+
+function MemberForm({ people, busy, onSubmit }) {
+  const [userIds, setUserIds] = useState([])
+  function toggleUser(userId) {
+    setUserIds((selected) => selected.includes(userId)
+      ? selected.filter((id) => id !== userId)
+      : [...selected, userId])
+  }
+  function submit(event) { event.preventDefault(); onSubmit(userIds) }
   return <form className="form-stack" onSubmit={submit}>
-    <label>Full name<input value={form.fullName} onChange={(event) => setForm({ ...form, fullName: event.target.value })} required /></label>
-    {!person && <label>Email address<input type="email" value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} required /></label>}
-    <div className={person ? 'form-row' : ''}>
-      <label>Role<select value={form.role} onChange={(event) => setForm({ ...form, role: event.target.value })}>
-        <option value="3">Developer</option>
-        <option value="5">QA Tester</option>
-        <option value="2">Project Manager</option>
-        <option value="4">Team Lead</option>
-        {person?.role === 1 && <option value="1">Admin</option>}
-      </select></label>
-      {person && <label>Designation<input value={form.designation} onChange={(event) => setForm({ ...form, designation: event.target.value })} /></label>}
-    </div>
-    {person && <label className="checkbox-label"><input type="checkbox" checked={form.isActive} onChange={(event) => setForm({ ...form, isActive: event.target.checked })} /> Active account</label>}
-    <label>{person ? 'Reset password (optional)' : 'Temporary password'}<input type="password" minLength="8" value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} required={!person} /></label>
-    <FormActions busy={busy} label={person ? 'Save member' : 'Add member'} />
+    {people.length ? <>
+      <p className="muted-copy">Select one or more developers to add to this project.</p>
+      <div className="employee-picker" role="group" aria-label="Available developers">
+        {people.map((person) => <label className="employee-option" key={person.id}>
+          <input type="checkbox" checked={userIds.includes(person.id)} onChange={() => toggleUser(person.id)} />
+          <span><strong>{person.fullName}</strong><small>{person.email}</small></span>
+        </label>)}
+      </div>
+      <FormActions busy={busy} disabled={!userIds.length} label={`Add ${userIds.length || ''} developer${userIds.length === 1 ? '' : 's'}`} />
+    </> : <p className="muted-copy">There are no unassigned developers available.</p>}
   </form>
 }
 
@@ -1880,14 +1959,14 @@ function Modal({ title, onClose, children }) {
     feedback?.clearError()
     onClose()
   }
-  return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) close() }}>
-    <section className="modal-card" role="dialog" aria-modal="true" aria-labelledby={titleId}>
+  return <motion.div className="modal-backdrop" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.18 }} onMouseDown={(event) => { if (event.target === event.currentTarget) close() }}>
+    <motion.section className="modal-card" initial={{ opacity: 0, y: 14, scale: 0.975 }} animate={{ opacity: 1, y: 0, scale: 1 }} transition={{ type: 'spring', stiffness: 300, damping: 26 }} role="dialog" aria-modal="true" aria-labelledby={titleId}>
       <div className="modal-heading"><h2 id={titleId}>{title}</h2><button className="close-button" onClick={close} aria-label="Close dialog">×</button></div>
       {feedback?.error && <p className="alert alert-error" role="alert">{feedback.error}</p>}
       {feedback?.notice && <div className="alert alert-success" role="status"><span>{feedback.notice}</span><button onClick={feedback.clearNotice} aria-label="Dismiss message">×</button></div>}
       {children}
-    </section>
-  </div>
+    </motion.section>
+  </motion.div>
 }
 
 function StatusPill({ value }) {
@@ -1896,7 +1975,7 @@ function StatusPill({ value }) {
 }
 
 function EmptyState({ title, detail }) {
-  return <div className="empty-state"><span className="empty-icon">✳</span><strong>{title}</strong><p>{detail}</p></div>
+  return <div className="empty-state"><span className="empty-icon">◫</span><strong>{title}</strong><p>{detail}</p></div>
 }
 
 export default App
