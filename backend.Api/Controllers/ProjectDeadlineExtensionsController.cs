@@ -66,6 +66,9 @@ public sealed class ProjectDeadlineExtensionsController(AppDbContext db) : Contr
             Reason = reason
         };
         db.ProjectDeadlineExtensions.Add(request);
+        var admins = await db.Users.Where(user => user.IsActive && user.Role == UserRole.Admin).Select(user => user.Id).ToListAsync();
+        foreach (var adminId in admins)
+            db.Notify(adminId, projectId, null, "deadline", $"Deadline extension requested for {project.Name}.");
         db.History.Add(new ProjectHistory
         {
             ProjectId = projectId,
@@ -101,6 +104,18 @@ public sealed class ProjectDeadlineExtensionsController(AppDbContext db) : Contr
         request.Status = dto.Approve ? DeadlineExtensionStatus.Approved : DeadlineExtensionStatus.Rejected;
         request.ReviewedById = User.UserId();
         request.ReviewedAt = DateTime.UtcNow;
+        foreach (var recipient in new[] { request.RequestedById, request.Project.ManagerId }.Distinct())
+            db.Notify(recipient, request.ProjectId, null, "deadline",
+                $"Deadline extension for {request.Project.Name} was {(dto.Approve ? "approved" : "rejected")}.");
+        if (dto.Approve)
+        {
+            var members = await db.ProjectRoster().Where(member => member.ProjectId == request.ProjectId &&
+                member.UserId != request.Project.ManagerId && member.UserId != request.RequestedById)
+                .Select(member => member.UserId).ToListAsync();
+            foreach (var member in members)
+                db.Notify(member, request.ProjectId, null, "deadline",
+                    $"New deadline for {request.Project.Name}: {request.ProposedDeadline:yyyy-MM-dd}.");
+        }
         db.History.Add(new ProjectHistory
         {
             ProjectId = request.ProjectId,

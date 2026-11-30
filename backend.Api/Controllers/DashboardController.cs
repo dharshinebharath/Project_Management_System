@@ -70,7 +70,7 @@ public class DashboardController(AppDbContext db) : ControllerBase
             totalTasks = await tasks.CountAsync(),
             pendingTasks = await tasks.CountAsync(task => task.Status == WorkStatus.Todo),
             inProgressTasks = await tasks.CountAsync(task => task.Status == WorkStatus.InProgress),
-            reviewTasks = await tasks.CountAsync(task => task.Status == WorkStatus.InReview),
+            reviewTasks = await tasks.CountAsync(task => task.Status == WorkStatus.InReview || task.Status == WorkStatus.FinalReview),
             completedTasks = await tasks.CountAsync(task => task.Status == WorkStatus.Completed),
             overdueTasks = await tasks.CountAsync(task => task.DueDate < today &&
                 task.Status != WorkStatus.Completed)
@@ -102,7 +102,9 @@ public class DashboardController(AppDbContext db) : ControllerBase
         {
             tasksByStatus = tasks,
             progress = total == 0 ? 0 : done * 100 / total,
-            memberCount = User.IsInRole(nameof(UserRole.TeamLead))
+            memberCount = User.IsInRole(nameof(UserRole.Admin))
+                ? await db.ProjectRoster().CountAsync(member => member.ProjectId == id)
+                : User.IsInRole(nameof(UserRole.TeamLead))
                 ? await db.TeamMembers.CountAsync(member =>
                     member.Team.ProjectId == id && member.Team.TeamLeadId == User.UserId())
                 : await db.ProjectMembers.CountAsync(m => m.ProjectId == id),

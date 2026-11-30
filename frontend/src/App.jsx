@@ -1,16 +1,17 @@
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { api, downloadFile, jsonBody } from './api'
+import { api, downloadFile, formWithAttachments, jsonBody } from './api'
+import { NotificationMenu, TaskWorkflow } from './TaskWorkflow'
 import GlareHover from './components/GlareHover'
 import './App.css'
 
 const PROJECT_STATUS = { 1: 'Active', 2: 'Completed', 3: 'On hold' }
-const TASK_STATUS = { 1: 'To Do', 2: 'In Progress', 3: 'Completed', 4: 'In Review' }
+const TASK_STATUS = { 1: 'To Do', 2: 'In Progress', 3: 'Completed', 4: 'In Review', 5: 'QA Testing', 6: 'QA Changes', 7: 'Final Review', 8: 'Correction Required' }
 const TASK_PRIORITY = { 1: 'Low', 2: 'Normal', 3: 'High' }
 const BUG_STATUS = { 1: 'Open', 2: 'Resolved', 3: 'Confirmed' }
 const ROLE_NAMES = {
-  1: 'Admin', 2: 'Project Manager', 3: 'Employee', 4: 'Team Lead', 5: 'QA Tester',
-  Admin: 'Admin', Manager: 'Project Manager', Employee: 'Employee', TeamLead: 'Team Lead', QATester: 'QA Tester',
+  1: 'Admin', 2: 'Project Manager', 3: 'Developer', 4: 'Team Lead', 5: 'QA Tester',
+  Admin: 'Admin', Manager: 'Project Manager', Employee: 'Developer', TeamLead: 'Team Lead', QATester: 'QA Tester',
 }
 const SESSION_KEY = 'novac-session'
 const PREVIOUS_SESSION_KEY = 'nova-session'
@@ -69,6 +70,7 @@ function formatTaskDate(value) {
 }
 
 function teamFormBody({ name, teamLeadId, employeeIds, resources }) {
+  if (!resources.length) return jsonBody({ name, teamLeadId, employeeIds })
   const body = new FormData()
   body.append('name', name)
   body.append('teamLeadId', String(teamLeadId))
@@ -142,8 +144,11 @@ function App() {
   const [projects, setProjects] = useState([])
   const [summary, setSummary] = useState(null)
   const [people, setPeople] = useState([])
+  const [peopleLoading, setPeopleLoading] = useState(true)
+  const [peopleError, setPeopleError] = useState('')
   const [managers, setManagers] = useState([])
   const [availableStaff, setAvailableStaff] = useState([])
+  const [projectStaffLoadedId, setProjectStaffLoadedId] = useState(null)
   const [teamLeadStats, setTeamLeadStats] = useState(null)
   const [teamLeadTasks, setTeamLeadTasks] = useState([])
   const [qaBugs, setQaBugs] = useState([])
@@ -153,6 +158,7 @@ function App() {
   const [projectTeams, setProjectTeams] = useState([])
   const [projectDeadlineExtensions, setProjectDeadlineExtensions] = useState([])
   const [projectExtensionsLoadedId, setProjectExtensionsLoadedId] = useState(null)
+  const [projectExtensionsError, setProjectExtensionsError] = useState('')
   const [deadlineExtensionRequests, setDeadlineExtensionRequests] = useState([])
   const [deadlineExtensionError, setDeadlineExtensionError] = useState('')
   const [deadlineExtensionLoaded, setDeadlineExtensionLoaded] = useState(false)
@@ -163,6 +169,7 @@ function App() {
   const [history, setHistory] = useState(null)
   const [projectStats, setProjectStats] = useState(null)
   const [projectLoadedId, setProjectLoadedId] = useState(null)
+  const [projectDetailLoadedId, setProjectDetailLoadedId] = useState(null)
   const [selectedTaskId, setSelectedTaskId] = useState(null)
   const [search, setSearch] = useState('')
   const [modal, setModal] = useState('')
@@ -170,13 +177,17 @@ function App() {
   const [busy, setBusy] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useNotification()
+  const [projectError, setProjectError] = useNotification()
+  const [teamLeadError, setTeamLeadError] = useNotification()
+  const [teamLeadStatsError, setTeamLeadStatsError] = useNotification()
   const [actionError, setActionError] = useNotification()
   const [notice, setNotice] = useNotification()
   const [reload, setReload] = useState(0)
+  const [projectReload, setProjectReload] = useState(0)
   const role = session?.role
   const displayName = role === 'Admin' ? 'Admin' : session?.fullName
   const selectedProjectId = selectedProject?.id
-  const canStaffProject = role === 'Manager' && selectedProject?.status === 1
+  const canEditProjectTeams = role === 'Manager' && selectedProject?.status === 1
 
   useEffect(() => {
     if (!session?.token) return
@@ -195,26 +206,21 @@ function App() {
         setQaBugs(bugRows)
 
         if (role === 'Admin') {
-          const [users, managerRows] = await Promise.all([
-            api('/users', { token: session.token }),
-            api('/users/managers', { token: session.token }),
-          ])
+          const managerRows = await api('/users/managers', { token: session.token })
           if (!active) return
-          setPeople(users)
           setManagers(managerRows)
         } else if (role === 'TeamLead') {
-          const [stats, taskLists] = await Promise.all([
-            api('/dashboard/team-lead', { token: session.token }),
-            Promise.all(projectRows.filter((project) => project.status === 1).map(async (project) => {
-              const rows = await api(`/projects/${project.id}/tasks`, { token: session.token })
-              return rows.map((task) => ({ ...task, projectId: project.id, projectName: project.name }))
-            })),
-          ])
-          if (!active) return
-          setTeamLeadStats(stats)
-          setTeamLeadTasks(taskLists.flat())
+          try {
+            const stats = await api('/dashboard/team-lead', { token: session.token })
+            if (active) {
+              setTeamLeadStats(stats)
+              setTeamLeadStatsError('')
+            }
+          } catch (requestError) {
+            if (active) setTeamLeadStatsError(requestError.message)
+          }
         }
-        setError('')
+        if (active) setError('')
       } catch (requestError) {
         if (active) setError(requestError.message)
       } finally {
@@ -223,7 +229,25 @@ function App() {
     }
     loadWorkspace()
     return () => { active = false }
-  }, [reload, role, session?.token, setError])
+  }, [reload, role, session?.token, setError, setTeamLeadStatsError])
+
+  useEffect(() => {
+    if (role !== 'Admin' || !session?.token) return
+    const controller = new AbortController()
+    api('/users', { token: session.token, signal: controller.signal })
+      .then((users) => {
+        if (controller.signal.aborted) return
+        setPeople(users.filter((person) => person.role !== 1))
+        setPeopleError('')
+      })
+      .catch((requestError) => {
+        if (!controller.signal.aborted) setPeopleError(requestError.message)
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setPeopleLoading(false)
+      })
+    return () => controller.abort()
+  }, [reload, role, session?.token])
 
   useEffect(() => {
     if (role !== 'Admin' || !session?.token) return
@@ -264,30 +288,102 @@ function App() {
 
   useEffect(() => {
     if (!session?.token || !selectedProjectId) return
-    let active = true
+    const controller = new AbortController()
+    const options = { token: session.token, signal: controller.signal }
     const projectPath = `/projects/${selectedProjectId}`
-    Promise.all([
-      api(projectPath, { token: session.token }),
-      role === 'Admin' ? [] : api(`${projectPath}/tasks`, { token: session.token }),
-      api(`/dashboard/project/${selectedProjectId}`, { token: session.token }),
-      role === 'Admin' ? [] : api(`${projectPath}/teams`, { token: session.token }),
-      canStaffProject ? api(`${projectPath}/teams/available-people`, { token: session.token }) : [],
-      role === 'Admin' || role === 'Manager' ? api(`${projectPath}/deadline-extensions`, { token: session.token }) : [],
-    ]).then(([detail, taskRows, stats, teams, staff, extensions]) => {
-      if (!active) return
-      setProjectData(detail)
-      setTasks(taskRows)
-      setProjectStats(stats)
-      setProjectTeams(teams)
-      setAvailableStaff(staff)
-      setProjectDeadlineExtensions(extensions)
-      setProjectExtensionsLoadedId(selectedProjectId)
-      setProjectLoadedId(selectedProjectId)
-    }).catch((requestError) => {
-      if (active) setError(requestError.message)
-    })
-    return () => { active = false }
-  }, [canStaffProject, reload, role, selectedProjectId, session?.token, setError])
+    async function loadProject() {
+      try {
+        const detail = await api(projectPath, options)
+        if (controller.signal.aborted) return
+        setProjectData(detail)
+        setProjectDetailLoadedId(selectedProjectId)
+      } catch (requestError) {
+        if (!controller.signal.aborted) setProjectError(requestError.message)
+        return
+      }
+
+      const errors = []
+      async function loadSection(path, label, applyResult) {
+        try {
+          const result = await api(path, options)
+          if (!controller.signal.aborted) applyResult(result, '')
+        } catch (requestError) {
+          if (controller.signal.aborted) return
+          errors.push(`${label} (${requestError.message})`)
+          applyResult(null, requestError.message)
+        }
+      }
+
+      const core = role === 'Admin' ? [] : [
+        loadSection(`${projectPath}/tasks`, 'tasks', (rows) => setTasks(rows ?? [])),
+        loadSection(`${projectPath}/teams`, 'teams', (rows) => setProjectTeams(rows ?? [])),
+      ]
+      const additional = [
+        loadSection(`/dashboard/project/${selectedProjectId}`, 'summary', (data) => {
+          setProjectStats({ projectId: selectedProjectId, data })
+        }),
+      ]
+      if (canEditProjectTeams) {
+        additional.push(loadSection(`${projectPath}/teams/available-people`, 'available people', (rows) => {
+          setAvailableStaff(rows ?? [])
+          setProjectStaffLoadedId(rows ? selectedProjectId : null)
+        }))
+      }
+      if (role === 'Admin' || role === 'Manager') {
+        additional.push(loadSection(`${projectPath}/deadline-extensions`, 'deadline extension history', (rows, requestError) => {
+          setProjectDeadlineExtensions(rows ?? [])
+          setProjectExtensionsError(requestError)
+          setProjectExtensionsLoadedId(selectedProjectId)
+        }))
+      }
+      await Promise.all(core)
+      if (!controller.signal.aborted) setProjectLoadedId(selectedProjectId)
+      await Promise.all(additional)
+      if (!controller.signal.aborted) setProjectError(errors.length ? `Could not load project ${errors.join(', ')}.` : '')
+    }
+    loadProject()
+    return () => controller.abort()
+  }, [canEditProjectTeams, projectReload, role, selectedProjectId, session?.token, setProjectError])
+
+  useEffect(() => {
+    if (!selectedTaskId || !selectedProjectId) return
+    const timer = window.setInterval(() => {
+      if (!document.hidden) setProjectReload((value) => value + 1)
+    }, 10000)
+    return () => window.clearInterval(timer)
+  }, [selectedProjectId, selectedTaskId])
+
+  useEffect(() => {
+    if (role !== 'TeamLead' || !session?.token || selectedProjectId ||
+      !['Dashboard', 'Review Queue'].includes(page)) return
+    const controller = new AbortController()
+    let loadingTasks = false
+
+    async function refreshTeamTasks() {
+      if (document.hidden || loadingTasks) return
+      loadingTasks = true
+      try {
+        const taskLists = await Promise.all(projects.filter((project) => project.status === 1).map(async (project) => {
+          const rows = await api(`/projects/${project.id}/tasks`, { token: session.token, signal: controller.signal })
+          return rows.map((task) => ({ ...task, projectId: project.id, projectName: project.name }))
+        }))
+        if (controller.signal.aborted) return
+        setTeamLeadTasks(taskLists.flat())
+        setTeamLeadError('')
+      } catch (requestError) {
+        if (!controller.signal.aborted) setTeamLeadError(requestError.message)
+      } finally {
+        loadingTasks = false
+      }
+    }
+
+    refreshTeamTasks()
+    const timer = window.setInterval(refreshTeamTasks, TEAM_ACTIVITY_REFRESH_MS)
+    return () => {
+      controller.abort()
+      window.clearInterval(timer)
+    }
+  }, [page, projects, role, selectedProjectId, session?.token, setTeamLeadError])
 
   useEffect(() => {
     if (!session?.token || !selectedProjectId || role === 'Admin') return
@@ -303,7 +399,7 @@ function App() {
         })
         if (!controller.signal.aborted) setHistory({ projectId: selectedProjectId, entries })
       } catch (requestError) {
-        if (showError && !controller.signal.aborted) setError(requestError.message)
+        if (showError && !controller.signal.aborted) setProjectError(requestError.message)
       } finally {
         loadingHistory = false
       }
@@ -317,7 +413,7 @@ function App() {
       controller.abort()
       window.clearInterval(timer)
     }
-  }, [reload, role, selectedProjectId, session?.token, setError])
+  }, [projectReload, role, selectedProjectId, session?.token, setProjectError])
 
   const filteredProjects = useMemo(() => {
     const query = search.trim().toLowerCase()
@@ -335,8 +431,11 @@ function App() {
     setSelectedBug(null)
     setSelectedTaskId(null)
     setProjectLoadedId(null)
+    setProjectDetailLoadedId(null)
+    setProjectStaffLoadedId(null)
     setProjectDeadlineExtensions([])
     setProjectExtensionsLoadedId(null)
+    setProjectExtensionsError('')
     setDeadlineExtensionRequests([])
     setDeadlineExtensionError('')
     setDeadlineExtensionLoaded(false)
@@ -345,16 +444,24 @@ function App() {
     setHistory(null)
     setProjects([])
     setSummary(null)
+    setProjectStats(null)
+    setTeamLeadStats(null)
+    setTeamLeadTasks([])
     setPeople([])
+    setPeopleLoading(true)
+    setPeopleError('')
     setLoading(true)
     setModal('')
     setActionError('')
     setError('')
+    setProjectError('')
+    setTeamLeadError('')
+    setTeamLeadStatsError('')
     setNotice('')
     setPage('Overview')
   }
 
-  async function perform(action, successMessage) {
+  async function perform(action, successMessage, refresh = 'all') {
     setBusy(true)
     setError('')
     setActionError('')
@@ -363,7 +470,8 @@ function App() {
       await action()
       setNotice(successMessage)
       setModal('')
-      setReload((value) => value + 1)
+      if (refresh !== 'project') setReload((value) => value + 1)
+      if (refresh !== 'workspace') setProjectReload((value) => value + 1)
       return true
     } catch (requestError) {
       setActionError(requestError.message)
@@ -373,29 +481,78 @@ function App() {
     }
   }
 
+  function clearPageFeedback() {
+    setError('')
+    setActionError('')
+    setProjectError('')
+    setTeamLeadError('')
+    setNotice('')
+  }
+
+  function closeProject() {
+    clearPageFeedback()
+    setSelectedProject(null)
+    setSelectedBug(null)
+    setSelectedTaskId(null)
+    setProjectDetailLoadedId(null)
+    setProjectLoadedId(null)
+    setProjectStaffLoadedId(null)
+    setProjectExtensionsLoadedId(null)
+    setHistory(null)
+    setProjectStats(null)
+  }
+
+  function navigateTo(nextPage) {
+    closeProject()
+    setPage(nextPage)
+  }
+
+  function openProject(project) {
+    if (selectedProjectId !== project.id) closeProject()
+    else {
+      clearPageFeedback()
+      setSelectedBug(null)
+      setSelectedTaskId(null)
+    }
+    setSelectedProject(project)
+  }
+
   function openTeamTask(task) {
     const project = projects.find((item) => item.id === task.projectId)
     if (!project) return
-    setSelectedBug(null)
+    openProject(project)
     setPage(role === 'TeamLead' ? 'My Projects' : 'Projects')
-    setSelectedProject(project)
     setSelectedTaskId(task.id)
   }
 
   function openQaBugTask(bug) {
     const project = projects.find((item) => item.id === bug.projectId)
     if (!project) return
-    setSelectedBug(null)
+    openProject(project)
     setPage('My Projects')
-    setSelectedProject(project)
     setSelectedTaskId(bug.taskId)
   }
 
   function openProfile() {
-    setSelectedProject(null)
-    setSelectedBug(null)
-    setSelectedTaskId(null)
-    setPage('Profile')
+    navigateTo('Profile')
+  }
+
+  async function openNotification(notification) {
+    if (notification.kind === 'deadline' && role === 'Admin') {
+      navigateTo('Deadline Extensions')
+      return
+    }
+    try {
+      let project = projects.find((item) => item.id === notification.projectId)
+      if (!project) {
+        const visible = await api('/projects', { token: session.token })
+        setProjects(visible)
+        project = visible.find((item) => item.id === notification.projectId)
+      }
+      if (!project) { setError('This project is no longer available to your account.'); return }
+      openProject(project)
+      if (notification.taskId) setSelectedTaskId(notification.taskId)
+    } catch (requestError) { setError(requestError.message) }
   }
 
   if (!session) {
@@ -416,6 +573,7 @@ function App() {
       ? [
         { label: 'Overview', icon: 'overview' },
         { label: 'My Projects', icon: 'projects' },
+        { label: 'QA Testing', icon: 'review' },
         { label: 'Bug Reports', icon: 'bugs' },
       ]
     : [
@@ -433,7 +591,7 @@ function App() {
     <div className={`app-shell ${sidebarCollapsed ? 'sidebar-is-collapsed' : ''}`}>
       <aside className={`sidebar ${role === 'TeamLead' ? 'team-lead-sidebar' : ''}`}>
         <div className="sidebar-header">
-          <a className="brand" href="#" onClick={(event) => { event.preventDefault(); setPage(role === 'TeamLead' ? 'Dashboard' : 'Overview'); setSelectedProject(null); setSelectedBug(null) }}>
+          <a className="brand" href="#" onClick={(event) => { event.preventDefault(); navigateTo(role === 'TeamLead' ? 'Dashboard' : 'Overview') }}>
             <span className="brand-mark">N</span>
             <span>novac</span>
           </a>
@@ -470,7 +628,7 @@ function App() {
                 whileHover={{ x: 2 }}
                 whileTap={{ scale: 0.98 }}
                 transition={{ type: 'spring', stiffness: 420, damping: 30 }}
-                onClick={() => { setPage(item.label); setSelectedProject(null); setSelectedBug(null); setSelectedTaskId(null) }}
+                onClick={() => navigateTo(item.label)}
               >
                 {active && <motion.span layoutId="active-nav-indicator" className="nav-active-indicator" transition={{ type: 'spring', stiffness: 420, damping: 34 }} />}
                 <NavIcon name={item.icon} /><span className="nav-label">{item.label}</span>
@@ -498,6 +656,7 @@ function App() {
             <strong>{selectedBug ? selectedBug.title : selectedProject ? selectedProject.name : page}</strong>
           </div>
           <div className="topbar-actions">
+            <NotificationMenu key={session.id} token={session.token} onOpen={openNotification} />
             <span className="today-label"><span aria-hidden="true">◷</span>{new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric' }).format(new Date())}</span>
             <AccountMenu displayName={displayName} role={role} onProfile={openProfile} onLogout={signOut} />
           </div>
@@ -522,27 +681,30 @@ function App() {
             <ProjectView
               key={selectedProject.id}
               project={selectedProject}
-              detail={projectLoadedId === selectedProject.id ? projectData : null}
+              detail={projectDetailLoadedId === selectedProject.id ? projectData : null}
               tasks={projectLoadedId === selectedProject.id ? tasks : []}
-              stats={projectLoadedId === selectedProject.id ? projectStats : null}
+              stats={projectStats?.projectId === selectedProject.id ? projectStats.data : null}
+              projectError={projectError}
+              onDismissProjectError={() => setProjectError('')}
               history={history?.projectId === selectedProject.id ? history.entries : []}
               projectLoading={projectLoadedId !== selectedProject.id}
-              people={projectLoadedId === selectedProject.id ? availableStaff.filter((person) => person.role === 3 || person.role === 5) : []}
+              people={projectStaffLoadedId === selectedProject.id ? availableStaff.filter((person) => person.role === 3 || person.role === 5) : []}
+              teamRosterReady={projectStaffLoadedId === selectedProject.id}
               session={session}
               managers={managers}
-              teamLeads={projectLoadedId === selectedProject.id ? availableStaff.filter((person) => person.role === 4) : []}
+              teamLeads={projectStaffLoadedId === selectedProject.id ? availableStaff.filter((person) => person.role === 4) : []}
               teams={projectLoadedId === selectedProject.id ? projectTeams : []}
               deadlineExtensions={projectExtensionsLoadedId === selectedProject.id ? projectDeadlineExtensions : []}
               deadlineExtensionsLoading={projectExtensionsLoadedId !== selectedProject.id}
+              deadlineExtensionsError={projectExtensionsLoadedId === selectedProject.id ? projectExtensionsError : ''}
               selectedTask={projectLoadedId === selectedProject.id ? tasks.find((task) => task.id === selectedTaskId) || null : null}
               role={role}
               busy={busy}
-              onBack={() => { setSelectedProject(null); setSelectedTaskId(null) }}
+              onBack={closeProject}
               canEditProject={role === 'Admin'}
               onEditProject={() => setModal('editProject')}
               onAddTask={() => setModal('task')}
               onAddTeam={() => setModal('team')}
-              onAddMember={() => setModal('member')}
               onOpenTask={setSelectedTaskId}
               onCloseTask={() => setSelectedTaskId(null)}
               onOpenBug={(bug, task) => setSelectedBug({
@@ -553,15 +715,9 @@ function App() {
                 taskTitle: task.title,
                 assignedToName: task.assignedToName,
               })}
-              onAddMemberToProject={(userIds) => perform(() => api(`/projects/${selectedProject.id}/members/bulk`, {
-                token: session.token, method: 'POST', body: jsonBody({ userIds }),
-              }), 'Employees added to project')}
-              onRemoveMember={(userId) => perform(() => api(`/projects/${selectedProject.id}/members/${userId}`, {
-                token: session.token, method: 'DELETE',
-              }), 'Employee removed from project')}
-              onCreateTask={(values) => perform(() => api(`/projects/${selectedProject.id}/tasks`, {
-                token: session.token, method: 'POST', body: jsonBody(values),
-              }), 'Task created')}
+              onCreateTask={(tasks) => perform(() => api(`/projects/${selectedProject.id}/tasks/bulk`, {
+                token: session.token, method: 'POST', body: jsonBody({ tasks }),
+              }), tasks.length === 1 ? 'Task created' : `${tasks.length} tasks created`)}
               onCreateTeam={(values) => perform(() => api(`/projects/${selectedProject.id}/teams`, {
                 token: session.token, method: 'POST', body: teamFormBody(values),
               }), 'Team created')}
@@ -572,17 +728,27 @@ function App() {
                 token: session.token, method: 'PUT', body: jsonBody(values),
               }), 'Project updated')}
               onRequestDeadlineExtension={() => setModal('deadlineExtension')}
-              onCreateDeadlineExtension={(values) => perform(() => api(`/projects/${selectedProject.id}/deadline-extensions`, {
-                token: session.token, method: 'POST', body: jsonBody(values),
-              }), 'Deadline extension requested').then((success) => { if (success) setModal('') })}
+              onCreateDeadlineExtension={async (values) => {
+                let requestId = null
+                await perform(async () => {
+                  const request = await api(`/projects/${selectedProject.id}/deadline-extensions`, {
+                    token: session.token, method: 'POST', body: jsonBody(values),
+                  })
+                  requestId = request.id
+                }, 'Deadline extension requested', 'project')
+                return requestId
+              }}
               onUpdateTask={(taskId, status) => perform(() => api(`/projects/${selectedProject.id}/tasks/${taskId}/status`, {
                 token: session.token, method: 'PUT', body: jsonBody({ status }),
               }), 'Task status updated')}
-              onReviewTask={(taskId, values) => perform(() => api(`/projects/${selectedProject.id}/tasks/${taskId}/review`, {
-                token: session.token, method: 'PUT', body: jsonBody(values),
-              }), values.approve ? 'Task approved' : 'Task returned for changes')}
+              onReviewTask={(taskId, values, action) => perform(() => api(`/projects/${selectedProject.id}/tasks/${taskId}/review`, {
+                token: session.token, method: 'PUT', body: values instanceof FormData ? values : jsonBody(values),
+              }), { approve: 'Task approved', return: 'Task returned for correction', qa: 'Task sent to QA' }[action])}
+              onPassQa={(taskId) => perform(() => api(`/projects/${selectedProject.id}/tasks/${taskId}/qa/pass`, {
+                token: session.token, method: 'PUT',
+              }), 'QA testing passed')}
               onReportBug={(taskId, values) => perform(() => api(`/projects/${selectedProject.id}/tasks/${taskId}/bugs`, {
-                token: session.token, method: 'POST', body: jsonBody(values),
+                token: session.token, method: 'POST', body: values instanceof FormData ? values : jsonBody(values),
               }), 'Bug reported')}
               onResolveBug={(taskId, bugId, values) => perform(() => api(`/projects/${selectedProject.id}/tasks/${taskId}/bugs/${bugId}/resolve`, {
                 token: session.token, method: 'PUT', body: jsonBody(values),
@@ -596,14 +762,13 @@ function App() {
                 formData.append('taskId', String(taskId))
                 return perform(() => api(`/projects/${selectedProject.id}/files`, {
                   token: session.token, method: 'POST', body: formData,
-                }), 'Deliverable uploaded')
+                }), 'Deliverable uploaded', 'project')
               }}
               onDownloadTaskFile={(file) => downloadFile(`/projects/${selectedProject.id}/files/${file.id}/download`, session.token, file.fileName)}
               editProjectModal={modal === 'editProject'}
               deadlineExtensionModal={modal === 'deadlineExtension'}
               taskModal={modal === 'task'}
               teamModal={modal === 'team'}
-              memberModal={modal === 'member'}
               onCloseModal={() => setModal('')}
             />
           ) : page === 'Overview' ? (
@@ -611,8 +776,8 @@ function App() {
               summary={summary}
               projects={projects}
               role={role}
-              onOpenProject={(project) => setSelectedProject(project)}
-              onNavigate={setPage}
+              onOpenProject={openProject}
+              onNavigate={navigateTo}
             />
           ) : role === 'Admin' && page === 'Deadline Extensions' ? (
             <DeadlineExtensionRequestsPage
@@ -623,7 +788,7 @@ function App() {
               onRefresh={() => setDeadlineQueueReload((value) => value + 1)}
               onReview={(id, approve) => perform(() => api(`/deadline-extensions/${id}/review`, {
                 token: session.token, method: 'PUT', body: jsonBody({ approve }),
-              }), approve ? 'Deadline extension approved' : 'Deadline extension rejected')
+              }), approve ? 'Deadline extension approved' : 'Deadline extension rejected', 'workspace')
                 .then((success) => {
                   if (success) setDeadlineQueueReload((value) => value + 1)
                 })}
@@ -631,10 +796,11 @@ function App() {
           ) : role === 'TeamLead' && page === 'Dashboard' ? (
             <TeamLeadDashboard
               stats={teamLeadStats}
+              error={teamLeadStatsError || teamLeadError}
               projects={projects}
               tasks={teamLeadTasks}
               userId={session.id}
-              onOpenProject={(project) => setSelectedProject(project)}
+              onOpenProject={openProject}
               onOpenTask={openTeamTask}
             />
           ) : page === 'Projects' || page === 'My Projects' ? (
@@ -642,7 +808,7 @@ function App() {
               projects={filteredProjects}
               search={search}
               onSearch={setSearch}
-              onOpenProject={setSelectedProject}
+              onOpenProject={openProject}
               canCreate={role === 'Admin'}
               onCreate={() => setModal('project')}
               projectModal={modal === 'project'}
@@ -651,13 +817,16 @@ function App() {
               onCloseModal={() => setModal('')}
               onCreateProject={(values) => perform(() => api('/projects', {
                 token: session.token, method: 'POST', body: jsonBody(values),
-              }), 'Project created')}
+              }), 'Project created', 'workspace')}
             />
+          ) : role === 'QATester' && page === 'QA Testing' ? (
+            <QaTestingPage token={session.token} onOpen={(task) => openNotification({ projectId: task.projectId, taskId: task.id })} />
           ) : role === 'QATester' && page === 'Bug Reports' ? (
-            <QABugReportsPage bugs={qaBugs} onOpenTask={openQaBugTask} onOpenBug={setSelectedBug} />
+            <QABugReportsPage bugs={qaBugs} userId={session.id} onOpenTask={openQaBugTask} onOpenBug={setSelectedBug} onBrowseProjects={() => navigateTo('QA Testing')} />
           ) : role === 'TeamLead' && page === 'Review Queue' ? (
             <TeamLeadTasksPage
-              tasks={teamLeadTasks.filter((task) => task.status === 4 && task.assignedToId !== session.id)}
+              tasks={teamLeadTasks.filter((task) => [4, 7].includes(task.status) && task.assignedToId !== session.id)}
+              error={teamLeadError}
               onOpenTask={openTeamTask}
             />
           ) : page === 'Profile' ? (
@@ -665,19 +834,21 @@ function App() {
           ) : page === 'Member Management' ? (
             <TeamPage
               people={people}
+              loading={peopleLoading}
+              error={peopleError}
               onCreate={() => setModal('user')}
               userModal={modal === 'user'}
               busy={busy}
               onCloseModal={() => setModal('')}
               onCreateUser={(values) => perform(() => api('/users', {
                 token: session.token, method: 'POST', body: jsonBody(values),
-              }), 'Team member added')}
+              }), 'Team member added', 'workspace')}
               onEdit={(person) => setEditingPerson(person)}
               editingPerson={editingPerson}
               onCloseEdit={() => setEditingPerson(null)}
               onUpdateUser={(id, values) => perform(() => api(`/users/${id}`, {
                 token: session.token, method: 'PUT', body: jsonBody(values),
-              }), 'Team member updated').then((success) => { if (success) setEditingPerson(null) })}
+              }), 'Team member updated', 'workspace').then((success) => { if (success) setEditingPerson(null) })}
               onToggleActive={(person) => perform(() => api(`/users/${person.id}`, {
                 token: session.token,
                 method: 'PUT',
@@ -688,15 +859,15 @@ function App() {
                   isActive: !person.isActive,
                   newPassword: null,
                 }),
-              }), `${person.fullName} ${person.isActive ? 'deactivated' : 'activated'}`)}
+              }), `${person.fullName} ${person.isActive ? 'deactivated' : 'activated'}`, 'workspace')}
             />
           ) : (
             <Overview
               summary={summary}
               projects={projects}
               role={role}
-              onOpenProject={(project) => setSelectedProject(project)}
-              onNavigate={setPage}
+              onOpenProject={openProject}
+              onNavigate={navigateTo}
             />
           )}
         </motion.div>
@@ -796,7 +967,7 @@ function LoginScreen({ onLogin }) {
               {error && <div className="alert alert-error" role="alert">{error}</div>}
               <form className="form-stack" onSubmit={submit}>
                 <label>Email address<input type="email" autoComplete="username" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@company.com" required /></label>
-                <label>Password<input type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Enter your password" required /></label>
+                <PasswordField label="Password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Enter your password" required />
                 <motion.button className="button button-primary login-submit" whileHover={{ scale: 1.015 }} whileTap={{ scale: 0.985 }} transition={{ type: 'spring', stiffness: 420, damping: 24 }} disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}<span>→</span></motion.button>
               </form>
               <p className="login-footnote">Access is managed by your workspace administrator.</p>
@@ -967,20 +1138,30 @@ function ProjectsPage({ projects, search, onSearch, onOpenProject, canCreate, on
 function ProjectDeadlineExtensionForm({ project, busy, onSubmit }) {
   const [reason, setReason] = useState('')
   const [proposedDeadline, setProposedDeadline] = useState('')
+  const [submitted, setSubmitted] = useState(false)
+  const reasonLength = reason.trim().length
   const tomorrow = addDateDays(utcDateString(), 1)
   const dayAfterCurrentDeadline = addDateDays(project.endDate.slice(0, 10), 1)
   const minDate = tomorrow > dayAfterCurrentDeadline ? tomorrow : dayAfterCurrentDeadline
 
   function submit(event) {
     event.preventDefault()
+    setSubmitted(true)
+    if (reasonLength < 10 || reasonLength > 2000 || !proposedDeadline || proposedDeadline < minDate) return
     onSubmit({ reason: reason.trim(), proposedDeadline })
   }
 
-  return <form className="form-stack" onSubmit={submit}>
+  const reasonError = (submitted || reason.length > 0) && reasonLength < 10
+  const deadlineError = (submitted && !proposedDeadline) || (proposedDeadline && proposedDeadline < minDate)
+  return <form className="form-stack" noValidate onSubmit={submit}>
     <p className="muted-copy">Current deadline: {formatDate(project.endDate)}. Admin approval is required to change it.</p>
-    <label>Proposed deadline<input type="date" min={minDate} value={proposedDeadline} onChange={(event) => setProposedDeadline(event.target.value)} required /></label>
-    <label>Reason<textarea value={reason} onChange={(event) => setReason(event.target.value)} minLength="10" maxLength="2000" rows="4" required /></label>
-    <FormActions busy={busy} disabled={reason.trim().length < 10 || !proposedDeadline} label="Submit request" />
+    <label>Proposed deadline<input type="date" min={minDate} value={proposedDeadline} onChange={(event) => setProposedDeadline(event.target.value)} required aria-invalid={Boolean(deadlineError)} aria-describedby="extension-date-help" />
+      <small id="extension-date-help" className={deadlineError ? 'form-error' : 'muted-copy'}>{deadlineError && !proposedDeadline ? 'Select a proposed deadline.' : `Choose ${formatTaskDate(minDate)} or later.`}</small>
+    </label>
+    <label>Reason<textarea value={reason} onChange={(event) => setReason(event.target.value)} minLength="10" maxLength="2000" rows="4" required aria-invalid={reasonError} aria-describedby="extension-reason-help" />
+      <small id="extension-reason-help" className={reasonError ? 'form-error' : 'muted-copy'}>{reasonError ? `Enter at least 10 characters (${reasonLength}/10).` : 'Use 10 to 2,000 characters.'}</small>
+    </label>
+    <FormActions busy={busy} label="Submit request" />
   </form>
 }
 
@@ -1046,26 +1227,30 @@ function ProjectRow({ project, onClick }) {
 }
 
 function ProjectView({
-  project, detail, tasks, stats, history, people, managers, teamLeads, teams, deadlineExtensions, deadlineExtensionsLoading, selectedTask, role, session, busy, projectLoading,
-  canEditProject, onBack, onEditProject, onAddTask, onAddTeam, onAddMember, onOpenTask, onCloseTask, onAddMemberToProject,
-  onRemoveMember, onCreateTask, onCreateTeam, onUpdateTeam, onUpdateTask, onReviewTask, onReportBug, onResolveBug, onConfirmBug, onOpenBug,
+  project, detail, tasks, stats, history, people, teamRosterReady, managers, teamLeads, teams, deadlineExtensions, deadlineExtensionsLoading, selectedTask, role, session, busy, projectLoading,
+  projectError, onDismissProjectError, deadlineExtensionsError,
+  canEditProject, onBack, onEditProject, onAddTask, onAddTeam, onOpenTask, onCloseTask,
+  onCreateTask, onCreateTeam, onUpdateTeam, onUpdateTask, onReviewTask, onPassQa, onReportBug, onResolveBug, onConfirmBug, onOpenBug,
   onUploadTaskFile, onDownloadTaskFile, onUpdateProject, onRequestDeadlineExtension, onCreateDeadlineExtension,
-  editProjectModal, deadlineExtensionModal, taskModal, teamModal, memberModal, onCloseModal,
+  editProjectModal, deadlineExtensionModal, taskModal, teamModal, onCloseModal,
 }) {
   const activeProject = project.status === 1
   const isAdmin = role === 'Admin'
-  const canCreateTask = activeProject && (role === 'TeamLead' || role === 'Employee')
-  const canManageTeam = activeProject && (role === 'Admin' || role === 'Manager')
-  const hasPendingDeadlineRequest = deadlineExtensions.some((request) => request.status === 1)
-  const memberIds = new Set((detail?.members || []).map((member) => member.userId))
-  const availablePeople = people.filter((person) => person.role === 3 && !memberIds.has(person.id))
-  const taskAssignees = [...new Map(teams.flatMap((team) => team.members)
-    .filter((member) => member.isActive)
-    .map((member) => [member.userId, member])).values()]
+  const canCreateTask = activeProject && role === 'TeamLead'
+  const canCreateTeam = activeProject && role === 'Manager' && teams.length === 0
+  const [submittedRequestId, setSubmittedRequestId] = useState(null)
+  const canRequestExtension = role === 'Manager' && project.status !== 2 && Boolean(project.endDate)
+  const awaitingSubmittedRequest = submittedRequestId !== null && !deadlineExtensions.some((request) => request.id === submittedRequestId)
+  const hasPendingDeadlineRequest = awaitingSubmittedRequest || deadlineExtensions.some((request) => request.status === 1)
+  async function submitDeadlineExtension(values) {
+    const requestId = await onCreateDeadlineExtension(values)
+    if (requestId !== null) setSubmittedRequestId(requestId)
+  }
 
   return (
     <>
       <button className="back-link" onClick={onBack}>← &nbsp;All projects</button>
+      {projectError && <div className="alert alert-error page-error" role="alert"><span>{projectError}</span><button onClick={onDismissProjectError} aria-label="Dismiss project error">×</button></div>}
       <div className="page-heading project-detail-heading">
         <div><div className="eyebrow">PROJECT DETAILS</div><h1>{project.name}</h1><p>{detail?.description || 'No project description has been added.'}</p></div>
         <div className="project-heading-actions">{canEditProject && <button className="button button-secondary button-small" disabled={!detail} onClick={onEditProject}>Edit project</button>}<StatusPill value={PROJECT_STATUS[project.status]} /></div>
@@ -1076,11 +1261,12 @@ function ProjectView({
         {role !== 'Admin' && <StatCard label="Files shared" value={stats?.fileCount ?? 0} icon="▤" tone="blue" detail="Project resources" index={2} />}
         <StatCard label="Target date" value={project.endDate ? formatDate(project.endDate) : '—'} icon="◷" tone="orange" detail="Project deadline" index={role === 'Admin' ? 2 : 3} deadlineProject={project} />
       </section>
-      {(deadlineExtensionsLoading || deadlineExtensions.length > 0 || (role === 'Manager' && activeProject && project.endDate)) && <section className="panel deadline-extension-panel">
-        <div className="panel-heading"><div><h2>Deadline extensions</h2><p>Review the history of proposed project deadline changes.</p></div>
-          {role === 'Manager' && activeProject && project.endDate && !hasPendingDeadlineRequest && <button className="button button-secondary button-small" disabled={deadlineExtensionsLoading} onClick={onRequestDeadlineExtension}>Request extension</button>}
+      {(isAdmin || role === 'Manager') && <section className="panel deadline-extension-panel">
+        <div className="panel-heading"><div><h2>Deadline extensions</h2><p>Original deadline: {formatDate(detail?.originalEndDate || project.originalEndDate || project.endDate)}</p></div>
+          {canRequestExtension && <button className="button button-secondary button-small" disabled={busy || !detail || deadlineExtensionsLoading || Boolean(deadlineExtensionsError) || hasPendingDeadlineRequest} onClick={onRequestDeadlineExtension}>{hasPendingDeadlineRequest ? 'Already requested' : 'Request extension'}</button>}
         </div>
         {deadlineExtensionsLoading ? <div className="loading-state"><span className="spinner" />Loading deadline history…</div>
+          : deadlineExtensionsError ? <p className="muted-copy">Deadline history is unavailable.</p>
           : deadlineExtensions.length ? <div className="deadline-extension-list">{deadlineExtensions.map((request) => (
             <article className="deadline-extension-item" key={request.id}>
               <div><strong>{formatDate(request.originalDeadline)} → {formatDate(request.proposedDeadline)}</strong><p>{request.reason}</p><small>Requested by {request.requestedBy} · {formatDate(request.requestedAt)}{request.reviewedBy ? ` · Reviewed by ${request.reviewedBy}` : ''}</small></div>
@@ -1094,27 +1280,25 @@ function ProjectView({
             <div className="panel-heading"><div><h2>Tasks</h2></div>{canCreateTask && <button className="button button-primary button-small" disabled={projectLoading} onClick={onAddTask}><span>＋</span> Add task</button>}</div>
             {projectLoading ? <div className="loading-state"><span className="spinner" />Loading project…</div> : <ProjectTaskList tasks={tasks} canCreateTask={canCreateTask} showFilters={role === 'TeamLead'} onOpenTask={onOpenTask} />}
           </>}
-          <div className="team-section">
+          {isAdmin && <div className="team-section">
             <div className="subheading">
-              <h3>{role === 'Admin' ? 'Project members' : 'Project team'}</h3><span>{detail?.members?.length || 0}</span>
-              {canManageTeam && role === 'Manager' && <button className="text-button" disabled={projectLoading} onClick={onAddMember}>＋ Add employee</button>}
+              <h3>Project members</h3><span>{detail?.members?.length || 0}</span>
             </div>
-            {detail?.members?.length ? <div className="member-list">{detail.members.map((member) => <div className="member-row" key={member.userId}><span className="avatar">{initials(member.fullName)}</span><span><strong>{member.fullName}</strong><small>{member.designation || member.email}</small></span><span className="member-date">{formatDate(member.joinedAt)}</span>{canManageTeam && <button className="text-button remove-member" onClick={() => onRemoveMember(member.userId)}>Remove</button>}</div>)}</div> : <p className="muted-copy">No members have been added to this project.</p>}
-          </div>
-          {(role === 'Manager' || role === 'TeamLead' || role === 'Employee') && <div className="team-section">
-            <div className="subheading"><h3>Teams</h3><span>{teams.length}</span>{canManageTeam && role === 'Manager' && <button className="text-button" disabled={projectLoading} onClick={onAddTeam}>＋ Create team</button>}</div>
-            {teams.length ? <div className="team-card-list">{teams.map((team) => <TeamSummaryCard key={team.id} team={team} canEdit={canManageTeam && role === 'Manager'} people={people} teamLeads={teamLeads} busy={busy} onUpdate={onUpdateTeam} onDownload={onDownloadTaskFile} />)}</div> : <p className="muted-copy">{canManageTeam && role === 'Manager' ? 'Create a team and assign a Team Lead and developers.' : 'No teams are assigned to you in this project.'}</p>}
+            {detail?.members?.length ? <div className="member-list">{detail.members.map((member) => <div className="member-row" key={member.userId}><span className="avatar">{initials(member.fullName)}</span><span><strong>{member.fullName}</strong><small>{[ROLE_NAMES[member.role], member.email].filter(Boolean).join(' · ')}</small></span>{member.joinedAt && <span className="member-date">{formatDate(member.joinedAt)}</span>}</div>)}</div> : <p className="muted-copy">No members have been added to this project.</p>}
+          </div>}
+          {['Manager', 'TeamLead', 'Employee', 'QATester'].includes(role) && <div className="team-section">
+            <div className="subheading"><h3>Project team</h3><span>{teams.length}</span>{canCreateTeam && <button className="text-button" disabled={projectLoading || !teamRosterReady} onClick={onAddTeam}>＋ Create team</button>}</div>
+            {teams.length ? <div className="team-card-list">{teams.map((team) => <TeamSummaryCard key={team.id} team={team} canEdit={activeProject && role === 'Manager'} editDisabled={!teamRosterReady} people={people} teamLeads={teamLeads} busy={busy} onUpdate={onUpdateTeam} onDownload={onDownloadTaskFile} />)}</div> : <p className="muted-copy">{canCreateTeam ? 'Create a team and assign a Team Lead and members.' : 'No teams are assigned to you in this project.'}</p>}
           </div>}
         </div>
         {!isAdmin && <div className="panel activity-panel"><div className="panel-heading"><div><h2>Activity</h2><p>Recent project updates</p></div></div>
           {history.length ? <div className="activity-list">{history.slice(0, 8).map((item) => <div className="activity-item" key={item.id}><span className="activity-dot" /><div><p>{item.action}</p><small>{item.performedBy} · {formatDate(item.createdAt)}</small></div></div>)}</div> : <EmptyState title="No activity yet" detail="Updates will appear here as work happens." />}
         </div>}
       </section>
-      {taskModal && canCreateTask && <Modal title="Add a task" onClose={onCloseModal}><TaskForm employees={taskAssignees.filter((member) => member.role === 3)} session={session} role={role} busy={busy} onSubmit={onCreateTask} /></Modal>}
-      {teamModal && canManageTeam && role === 'Manager' && <Modal title="Create a team" onClose={onCloseModal}><TeamForm people={people} teamLeads={teamLeads} busy={busy} onSubmit={onCreateTeam} /></Modal>}
-      {memberModal && canManageTeam && role === 'Manager' && <Modal title="Add developers" onClose={onCloseModal}><MemberForm people={availablePeople} busy={busy} onSubmit={onAddMemberToProject} /></Modal>}
+      {taskModal && canCreateTask && <Modal title="Assign tasks" onClose={onCloseModal}><TaskForm teams={teams} session={session} busy={busy} onSubmit={onCreateTask} /></Modal>}
+      {teamModal && canCreateTeam && teamRosterReady && <Modal title="Create a team" onClose={onCloseModal}><TeamForm people={people} teamLeads={teamLeads} busy={busy} onSubmit={onCreateTeam} /></Modal>}
       {editProjectModal && detail && <Modal title="Edit project" onClose={onCloseModal}><ProjectForm project={detail} managers={managers} busy={busy} onSubmit={onUpdateProject} /></Modal>}
-      {deadlineExtensionModal && <Modal title="Request a deadline extension" onClose={onCloseModal}><ProjectDeadlineExtensionForm project={project} busy={busy} onSubmit={onCreateDeadlineExtension} /></Modal>}
+      {deadlineExtensionModal && canRequestExtension && <Modal title="Request a deadline extension" onClose={onCloseModal}><ProjectDeadlineExtensionForm project={project} busy={busy} onSubmit={submitDeadlineExtension} /></Modal>}
       {!isAdmin && selectedTask && <TaskDetailsModal
         key={selectedTask.id}
         projectId={project.id}
@@ -1125,6 +1309,7 @@ function ProjectView({
         onClose={onCloseTask}
         onUpdate={onUpdateTask}
         onReview={onReviewTask}
+        onPassQa={onPassQa}
         onReportBug={onReportBug}
         onResolveBug={onResolveBug}
         onConfirmBug={onConfirmBug}
@@ -1188,7 +1373,7 @@ function TaskRow({ task, onOpen }) {
   )
 }
 
-function TeamSummaryCard({ team, canEdit, people, teamLeads, busy, onUpdate, onDownload }) {
+function TeamSummaryCard({ team, canEdit, editDisabled, people, teamLeads, busy, onUpdate, onDownload }) {
   const [editing, setEditing] = useState(false)
   const [downloadError, setDownloadError] = useNotification()
   async function save(values) {
@@ -1205,7 +1390,7 @@ function TeamSummaryCard({ team, canEdit, people, teamLeads, busy, onUpdate, onD
   }
   return (
     <article className="team-card">
-      <div className="team-card-heading"><div><strong>{team.name}</strong><small>Led by {team.teamLeadName}</small></div>{canEdit && <button className="text-button" onClick={() => setEditing(true)}>Edit team</button>}</div>
+      <div className="team-card-heading"><div><strong>{team.name}</strong><small>Led by {team.teamLeadName}</small></div>{canEdit && <button className="text-button" disabled={busy || editDisabled} onClick={() => setEditing(true)}>Edit team</button>}</div>
       <div className="team-member-chips">{team.members.map((member) => <span className="team-member-chip" key={member.userId}>{member.fullName}</span>)}</div>
       <div className="team-progress-counts"><span>{team.totalTasks} tasks</span><span>{team.reviewTasks} in review</span><span>{team.completedTasks} completed</span><span>{team.overdueTasks} overdue</span></div>
       {!!team.resources.length && <div className="task-files">
@@ -1234,6 +1419,10 @@ function TeamForm({ people, teamLeads, busy, onSubmit, team }) {
   }
   function submit(event) {
     event.preventDefault()
+    if (!name.trim()) {
+      setError('Enter a team name using 1 to 120 characters.')
+      return
+    }
     if (resources.some((file) => file.size === 0 || file.size > 20_000_000) ||
       resources.reduce((total, file) => total + file.size, 0) > 24_000_000) {
       setError('Choose nonempty files of up to 20 MB each and up to 24 MB total.')
@@ -1243,16 +1432,16 @@ function TeamForm({ people, teamLeads, busy, onSubmit, team }) {
     onSubmit({ name: name.trim(), teamLeadId: Number(teamLeadId), employeeIds, resources })
   }
   return <form className="form-stack" onSubmit={submit}>
-    <label>Team name<input value={name} onChange={(event) => setName(event.target.value)} maxLength="120" required /></label>
+    <label>Team name<input value={name} onChange={(event) => setName(event.target.value)} maxLength="120" required /><small className="muted-copy">Use 1 to 120 characters.</small></label>
     <label>Team Lead<select value={teamLeadId} onChange={(event) => setTeamLeadId(event.target.value)} required><option value="">{leads.length ? 'Select a Team Lead' : 'No Team Leads available'}</option>{leads.map((person) => <option key={person.id} value={person.id}>{person.fullName}</option>)}</select></label>
-    <div><span className="field-label">Employees and QA testers</span>{employees.length ? <div className="employee-picker" role="group" aria-label="Team employees and QA testers">{employees.map((person) => <label className="employee-option" key={person.id}><input type="checkbox" checked={employeeIds.includes(person.id)} onChange={() => toggleEmployee(person.id)} /><span><strong>{person.fullName}</strong><small>{person.email}</small></span></label>)}</div> : <p className="muted-copy">No employees or QA testers are available.</p>}</div>
+    <div><span className="field-label">Team members ({employeeIds.length} selected)</span><p className="muted-copy">Select any number of available developers and QA testers.</p>{employees.length ? <div className="employee-picker" role="group" aria-label="Team members">{employees.map((person) => <label className="employee-option" key={person.id}><input type="checkbox" checked={employeeIds.includes(person.id)} onChange={() => toggleEmployee(person.id)} /><span><strong>{person.fullName}</strong><small>{[ROLE_NAMES[person.role], person.email].filter(Boolean).join(' · ')}</small></span></label>)}</div> : <p className="muted-copy">No team members are available.</p>}</div>
     <label>{team ? 'Add resource files for the Team Lead' : 'Resource files for the Team Lead'}<input type="file" multiple onChange={(event) => setResources(Array.from(event.target.files))} /></label>
     {error && <p className="form-error" role="alert">{error}</p>}
-    <FormActions busy={busy} disabled={!teamLeadId || !name.trim()} label={team ? 'Save team' : 'Create team'} />
+    <FormActions busy={busy} label={team ? 'Save team' : 'Create team'} />
   </form>
 }
 
-function TeamLeadDashboard({ stats, projects, tasks, userId, onOpenProject, onOpenTask }) {
+function TeamLeadDashboard({ stats, error, projects, tasks, userId, onOpenProject, onOpenTask }) {
   const overdueProjects = projects.filter((project) => projectDeadlineInfo(project)?.kind === 'overdue').length
   const cards = [
     ['Team Members', stats?.totalTeamMembers ?? 0, '♙', 'green'],
@@ -1264,10 +1453,11 @@ function TeamLeadDashboard({ stats, projects, tasks, userId, onOpenProject, onOp
     ['Overdue', stats?.overdueTasks ?? 0, '!', 'orange'],
     ['Overdue Projects', overdueProjects, '◷', 'orange'],
   ]
-  const reviewTasks = tasks.filter((task) => task.status === 4 && task.assignedToId !== userId)
+  const reviewTasks = tasks.filter((task) => [4, 7].includes(task.status) && task.assignedToId !== userId)
   return (
     <>
       <div className="page-heading"><div><div className="eyebrow">TEAM LEAD DASHBOARD</div><h1>Your teams at a glance</h1><p>Coordinate your teams, assign work and review submitted tasks.</p></div></div>
+      {error && <div className="alert alert-error" role="alert">{error}</div>}
       <section className="stat-grid team-lead-stat-grid" aria-label="Team Lead statistics">{cards.map(([label, value, icon, tone], index) => <StatCard key={label} label={label} value={value} icon={icon} tone={tone} detail={label === 'Overdue' ? 'Past deadline' : 'Current workload'} index={index} />)}</section>
       <section className="content-grid">
         <div className="panel project-panel"><div className="panel-heading"><div><h2>My projects</h2><p>Projects with teams assigned to you</p></div></div>
@@ -1281,10 +1471,11 @@ function TeamLeadDashboard({ stats, projects, tasks, userId, onOpenProject, onOp
   )
 }
 
-function TeamLeadTasksPage({ tasks, onOpenTask }) {
+function TeamLeadTasksPage({ tasks, error, onOpenTask }) {
   return (
     <>
       <div className="page-heading"><div><div className="eyebrow">REVIEW QUEUE</div><h1>Tasks awaiting review</h1></div></div>
+      {error && <div className="alert alert-error" role="alert">{error}</div>}
       <div className="panel task-panel"><div className="task-list">
         {tasks.length ? tasks.map((task) => <TaskRow key={task.id} task={task} onOpen={() => onOpenTask(task)} />) : <EmptyState title="No tasks awaiting review" detail="Submitted tasks will show here." />}
       </div></div>
@@ -1292,7 +1483,36 @@ function TeamLeadTasksPage({ tasks, onOpenTask }) {
   )
 }
 
-function QABugReportsPage({ bugs, onOpenTask, onOpenBug }) {
+function QaTestingPage({ token, onOpen }) {
+  const [tasks, setTasks] = useState(null)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    const controller = new AbortController()
+    async function refresh() {
+      try {
+        const rows = await api('/qa/tasks', { token, signal: controller.signal })
+        if (!controller.signal.aborted) { setTasks(rows); setError('') }
+      } catch (requestError) {
+        if (!controller.signal.aborted) setError(requestError.message)
+      }
+    }
+    refresh()
+    const timer = window.setInterval(refresh, 10000)
+    return () => { controller.abort(); window.clearInterval(timer) }
+  }, [token])
+
+  return <>
+    <div className="page-heading"><h1>QA Testing</h1><p>Tasks assigned to you for testing and retesting.</p></div>
+    {error && <p className="alert alert-error" role="alert">{error}</p>}
+    <div className="panel task-panel"><div className="task-list">
+      {tasks === null ? !error && <p className="muted-copy">Loading QA tasks…</p> : tasks.length ? tasks.map((task) => (
+        <TaskRow key={task.id} task={task} onOpen={() => onOpen(task)} />
+      )) : <EmptyState title="No QA tasks" detail="Tasks will appear here when sent to you for QA." />}
+    </div></div>
+  </>
+}
+
+function QABugReportsPage({ bugs, userId, onOpenTask, onOpenBug, onBrowseProjects }) {
   const groupedBugs = bugs.reduce((groups, bug) => {
     const key = `${bug.projectId}:${bug.taskId}`
     if (!groups.has(key)) {
@@ -1312,7 +1532,8 @@ function QABugReportsPage({ bugs, onOpenTask, onOpenBug }) {
   return (
     <>
       <div className="page-heading">
-        <div><div className="eyebrow">QUALITY ASSURANCE</div><h1>Bug reports</h1><p>All reported bugs across your project tasks.</p></div>
+        <div><div className="eyebrow">QUALITY ASSURANCE</div><h1>Bug reports</h1><p>Open a task assigned to you for testing to report a bug or discuss the fix.</p></div>
+        <button type="button" className="button button-secondary" onClick={onBrowseProjects}>Open QA testing</button>
       </div>
       <section className="panel task-panel">
         {groupedBugs.size ? [...groupedBugs.values()].map((group) => (
@@ -1321,27 +1542,32 @@ function QABugReportsPage({ bugs, onOpenTask, onOpenBug }) {
               <div><h3>{group.taskTitle}</h3><small>{group.projectName} · Assigned to {group.assignedToName || 'Unassigned'}</small></div>
               <button className="text-button" onClick={() => onOpenTask(group)}>Open task</button>
             </div>
-            <div className="task-files">
-              {group.bugs.map((bug) => (
-                <article className="task-file bug-row" key={bug.id}>
-                  <span className="task-status-dot status-4" />
-                  <div className="bug-row-content">
-                    <button className="bug-open-button" type="button" onClick={() => onOpenBug(bug)}>
-                      <strong>{bug.title}</strong><span>Open conversation <span aria-hidden="true">↗</span></span>
-                    </button>
-                    <small>{BUG_STATUS[bug.status]} · Reported by {bug.reportedBy} · {formatDate(bug.reportedAt)}</small>
-                    <p className="task-description">{bug.description}</p>
-                    {bug.resolution && <p><strong>Resolution:</strong> {bug.resolution}</p>}
-                    {bug.qaComment && <p><strong>QA:</strong> {bug.qaComment}</p>}
-                  </div>
-                </article>
-              ))}
+            <div className="bug-card-list">
+              {group.bugs.map((bug) => <BugReportCard key={bug.id} bug={bug} onChat={bug.reportedById === userId ? () => onOpenBug(bug) : undefined} />)}
             </div>
           </section>
         )) : <EmptyState title="No bugs reported" detail="Bug reports from your project tasks will appear here." />}
       </section>
     </>
   )
+}
+
+function BugReportCard({ bug, onChat, children }) {
+  return <article className="bug-card">
+    <header className="bug-card-header">
+      <div className="bug-card-heading">
+        <div className="bug-card-title"><h4>{bug.title}</h4><span className={`bug-card-status bug-card-status-${bug.status}`}>{BUG_STATUS[bug.status]}</span></div>
+        <small>Reported by {bug.reportedBy}{bug.reportedAt && ` · ${formatDate(bug.reportedAt)}`}</small>
+      </div>
+      {onChat && <button type="button" className="bug-card-chat" aria-label={`Chat about ${bug.title}`} onClick={onChat}>Chat</button>}
+    </header>
+    <p className="bug-card-description">{bug.description}</p>
+    {(bug.resolution || bug.qaComment) && <dl className="bug-card-notes">
+      {bug.resolution && <div><dt>Resolution</dt><dd>{bug.resolution}</dd></div>}
+      {bug.qaComment && <div><dt>QA note</dt><dd>{bug.qaComment}</dd></div>}
+    </dl>}
+    {children}
+  </article>
 }
 
 function BugDetailPage({ bug, session, onBack }) {
@@ -1673,9 +1899,9 @@ function ProfilePage({ session, displayName }) {
           <div><div className="eyebrow">ACCOUNT SECURITY</div><h2>Change password</h2><p>Choose a strong password you don't use elsewhere.</p></div>
         </div>
         <form className="form-stack" onSubmit={changePassword}>
-          <label>Current password<input type="password" name="currentPassword" autoComplete="current-password" required /></label>
-          <label>New password<input type="password" name="newPassword" autoComplete="new-password" minLength={8} required /></label>
-          <label>Confirm new password<input type="password" name="confirmPassword" autoComplete="new-password" required /></label>
+          <PasswordField label="Current password" name="currentPassword" autoComplete="current-password" required />
+          <PasswordField label="New password" name="newPassword" autoComplete="new-password" validateNew required />
+          <PasswordField label="Confirm new password" name="confirmPassword" autoComplete="new-password" required />
           {error && <p className="form-error" role="alert">{error}</p>}
           {notice && <p className="alert alert-success" role="status">{notice}</p>}
           <FormActions busy={busy} label="Update password" />
@@ -1685,7 +1911,7 @@ function ProfilePage({ session, displayName }) {
   </>
 }
 
-function TaskDetailsModal({ projectId, task, session, activeProject, busy, onClose, onUpdate, onReview, onReportBug, onResolveBug, onConfirmBug, onOpenBug, onUploadFile, onDownloadFile }) {
+function TaskDetailsModal({ projectId, task, session, activeProject, busy, onClose, onUpdate, onReview, onPassQa, onReportBug, onResolveBug, onConfirmBug, onOpenBug, onUploadFile, onDownloadFile }) {
   const [files, setFiles] = useState(null)
   const [filesError, setFilesError] = useNotification()
   const [fileBusy, setFileBusy] = useState(false)
@@ -1696,13 +1922,15 @@ function TaskDetailsModal({ projectId, task, session, activeProject, busy, onClo
   const [resolutionBugId, setResolutionBugId] = useState(null)
   const [confirmBugId, setConfirmBugId] = useState(null)
   const { id, role, token } = session
-  const isManager = role === 'Manager'
   const isTeamLead = role === 'TeamLead'
   const isQA = role === 'QATester'
   const isDeveloper = role === 'Employee' && task.assignedToId === id
   const isAssignedLead = isTeamLead && task.assignedToId === id
-  const canWork = activeProject && (isDeveloper || isAssignedLead)
-  const canReview = activeProject && (isManager || (isTeamLead && !isAssignedLead)) && task.status === 4
+  const canWork = activeProject && (isDeveloper || isAssignedLead || (isQA && task.assignedToId === id))
+  const managedQa = Boolean(task.requiresQa || task.qaTesterId)
+  const canReport = activeProject && isQA && task.qaTesterId === id && [5, 6].includes(task.status)
+  const canConfirm = activeProject && isQA && (!managedQa || (task.qaTesterId === id && task.status === 5))
+  const canResolve = canWork && (!managedQa || task.status === 6)
 
   useEffect(() => {
     let active = true
@@ -1769,42 +1997,35 @@ function TaskDetailsModal({ projectId, task, session, activeProject, busy, onClo
         </div>
         {task.description && <p className="task-description">{task.description}</p>}
 
-        {canWork && task.status === 1 && <button className="button button-primary task-action" disabled={busy} onClick={() => onUpdate(task.id, 2)}>Start task</button>}
-        {canWork && task.status === 2 && <button className="button button-primary task-action" disabled={busy} onClick={() => onUpdate(task.id, 4)}>Submit for review</button>}
-        {canWork && task.status === 4 && <p className="review-message">{isAssignedLead ? 'Submitted for Project Manager review.' : 'Submitted for review.'}</p>}
-        {canReview && <div className="table-actions"><button className="approve-button" disabled={busy} onClick={() => onReview(task.id, { approve: true })}>Approve</button><button className="reject-button" disabled={busy} onClick={() => onReview(task.id, { approve: false })}>Return for changes</button></div>}
+        <TaskWorkflow projectId={projectId} task={task} session={session} activeProject={activeProject} busy={busy} onUpdate={onUpdate} onReview={onReview} onPassQa={onPassQa} />
 
         <section className="deliverables-section">
-          <div className="subheading"><h3>Bugs</h3><span>{bugs?.length ?? '…'}</span>{isQA && activeProject && <button className="text-button" disabled={busy} onClick={() => setShowBugForm((current) => !current)}>＋ Report bug</button>}</div>
+          <div className="subheading"><h3>Bugs</h3><span>{bugs?.length ?? '…'}</span>{canReport && <button className="text-button" disabled={busy} onClick={() => setShowBugForm((current) => !current)}>＋ Report bug</button>}</div>
           {bugsError && <p className="alert alert-error">{bugsError}</p>}
-          {showBugForm && isQA && <form className="form-stack" onSubmit={async (event) => {
+          {showBugForm && canReport && <form className="form-stack" onSubmit={async (event) => {
             event.preventDefault()
-            const values = Object.fromEntries(new FormData(event.currentTarget))
+            const form = event.currentTarget
+            const values = formWithAttachments(form)
             const success = await onReportBug(task.id, values)
             if (success) {
-              event.currentTarget.reset()
+              form.reset()
               setShowBugForm(false)
               await refreshBugs()
             }
           }}>
-            <label>Bug title<input name="title" maxLength="200" required /></label>
-            <label>Description<textarea name="description" rows="4" maxLength="5000" required /></label>
+            <label>Bug title<input name="title" maxLength="200" required /><small className="muted-copy">Up to 200 characters.</small></label>
+            <label>Description<textarea name="description" rows="4" maxLength="5000" required /><small className="muted-copy">Describe the issue in up to 5,000 characters.</small></label>
+            <label>Attachments (optional)<input type="file" name="attachments" multiple /><small className="muted-copy">Up to five files, 10 MB each and 20 MB total.</small></label>
             <FormActions busy={busy} label="Report bug" />
           </form>}
-          {bugs === null ? <p className="muted-copy">Loading bugs…</p> : bugs.length ? <div className="task-files">{bugs.map((bug) => <article className="task-file bug-row" key={bug.id}>
-            <span className="task-status-dot status-4" />
-            <div className="bug-row-content">
-              <button type="button" className="bug-open-button" onClick={() => onOpenBug(bug)}>
-                <strong>{bug.title}</strong><span>Open conversation <span aria-hidden="true">↗</span></span>
-              </button>
-              <small>{BUG_STATUS[bug.status]} · Reported by {bug.reportedBy}</small>
-              <p className="task-description">{bug.description}</p>
-              {bug.resolution && <p><strong>Resolution:</strong> {bug.resolution}</p>}
-              {bug.qaComment && <p><strong>QA:</strong> {bug.qaComment}</p>}
-            </div>
-            {(isDeveloper || isAssignedLead) && task.assignedToId === id && bug.status !== 3 && <button className="text-button" disabled={busy} onClick={() => setResolutionBugId(resolutionBugId === bug.id ? null : bug.id)}>{bug.status === 2 ? 'Update resolution' : 'Resolve'}</button>}
-            {isQA && bug.status === 2 && <button className="text-button" disabled={busy} onClick={() => setConfirmBugId(confirmBugId === bug.id ? null : bug.id)}>Confirm</button>}
-            {resolutionBugId === bug.id && <form className="form-stack bug-action-form" onSubmit={async (event) => {
+          {bugs === null ? <p className="muted-copy">Loading bugs…</p> : bugs.length ? <div className="bug-card-list">{bugs.map((bug) => <BugReportCard
+            key={bug.id}
+            bug={bug}
+            onChat={isDeveloper || (isQA && bug.reportedById === id) ? () => onOpenBug(bug) : undefined}
+          >
+            {canResolve && bug.status !== 3 && <button type="button" className="text-button bug-card-action" disabled={busy} onClick={() => setResolutionBugId(resolutionBugId === bug.id ? null : bug.id)}>{bug.status === 2 ? 'Update resolution' : 'Resolve'}</button>}
+            {canConfirm && [2, 3].includes(bug.status) && <button type="button" className="text-button bug-card-action" disabled={busy} onClick={() => setConfirmBugId(confirmBugId === bug.id ? null : bug.id)}>{bug.status === 3 ? 'Reopen bug' : 'Close or reopen'}</button>}
+            {canResolve && resolutionBugId === bug.id && <form className="form-stack bug-action-form" onSubmit={async (event) => {
               event.preventDefault()
               const resolution = new FormData(event.currentTarget).get('resolution')
               const success = await onResolveBug(task.id, bug.id, { resolution })
@@ -1816,7 +2037,7 @@ function TaskDetailsModal({ projectId, task, session, activeProject, busy, onClo
               <label>Resolution description<textarea name="resolution" defaultValue={bug.resolution || ''} rows="3" maxLength="5000" required /></label>
               <FormActions busy={busy} label="Submit resolution" />
             </form>}
-            {confirmBugId === bug.id && <form className="form-stack bug-action-form" onSubmit={async (event) => {
+            {canConfirm && confirmBugId === bug.id && <form className="form-stack bug-action-form" onSubmit={async (event) => {
               event.preventDefault()
               const form = new FormData(event.currentTarget)
               const values = { confirm: form.get('decision') === 'confirm', comment: form.get('comment') || null }
@@ -1826,11 +2047,11 @@ function TaskDetailsModal({ projectId, task, session, activeProject, busy, onClo
                 await refreshBugs()
               }
             }}>
-              <label>Decision<select name="decision" required><option value="confirm">Confirm resolved</option><option value="return">Return for changes</option></select></label>
+              <label>Decision<select name="decision" required>{bug.status === 2 && <option value="confirm">Close bug</option>}<option value="return">Reopen bug</option></select></label>
               <label>QA comment<textarea name="comment" rows="3" maxLength="5000" /></label>
               <FormActions busy={busy} label="Submit QA decision" />
             </form>}
-          </article>)}</div> : <p className="muted-copy">No bugs reported for this task.</p>}
+          </BugReportCard>)}</div> : <p className="muted-copy">No bugs reported for this task.</p>}
         </section>
 
         <section className="deliverables-section">
@@ -1838,21 +2059,22 @@ function TaskDetailsModal({ projectId, task, session, activeProject, busy, onClo
           {filesError && <p className="alert alert-error">{filesError}</p>}
           {fileError && <p className="alert alert-error">{fileError}</p>}
           {files === null ? <p className="muted-copy">Loading files…</p> : files.length ? <div className="task-files">{files.map((file) => <div className="task-file" key={file.id}><span>▤</span><div><strong>{file.fileName}</strong><small>{file.uploadedBy} · {formatDate(file.uploadedAt)}</small></div><button className="text-button" onClick={() => download(file)}>Download</button></div>)}</div> : <p className="muted-copy">No deliverables uploaded.</p>}
-          {activeProject && (isDeveloper || isTeamLead) && <label className="file-upload">Upload deliverable<input type="file" disabled={fileBusy || busy} onChange={uploadFile} /></label>}
+          {activeProject && (canWork || isTeamLead) && <label className="file-upload">Upload deliverable<input type="file" disabled={fileBusy || busy} onChange={uploadFile} /></label>}
         </section>
       </div>
     </Modal>
   )
 }
 
-function TeamPage({ people, onCreate, userModal, busy, onCloseModal, onCreateUser, onToggleActive, onEdit, editingPerson, onCloseEdit, onUpdateUser }) {
+function TeamPage({ people, loading, error, onCreate, userModal, busy, onCloseModal, onCreateUser, onToggleActive, onEdit, editingPerson, onCloseEdit, onUpdateUser }) {
   const [roleFilter, setRoleFilter] = useState('all')
   const filteredPeople = people.filter((person) => roleFilter === 'all' || String(person.role) === roleFilter)
   return (
     <>
       <div className="page-heading heading-row"><div><div className="eyebrow">PEOPLE AND PERMISSIONS</div><h1>Member Management</h1><p>Manage workspace accounts and roles.</p></div><button className="button button-primary" onClick={onCreate}><span>＋</span> Add member</button></div>
-      <div className="panel table-panel"><div className="table-heading directory-heading"><div><h2>Workspace members</h2><p>{filteredPeople.length} of {people.length} people in your directory</p></div><label className="role-filter">Filter by role<select value={roleFilter} onChange={(event) => setRoleFilter(event.target.value)}><option value="all">All roles</option><option value="1">Admin</option><option value="2">Project Manager</option><option value="4">Team Lead</option><option value="3">Employee</option><option value="5">QA Tester</option></select></label></div>
-        <div className="table-wrap table-responsive"><table className="table table-hover align-middle mb-0"><thead><tr><th>Member</th><th>Role</th><th>Designation</th><th>Status</th><th>Actions</th></tr></thead><tbody>{filteredPeople.map((person) => <tr key={person.id}><td><div className="table-person"><span className="avatar">{initials(person.role === 1 ? 'Admin' : person.fullName)}</span><span><strong>{person.role === 1 ? 'Admin' : person.fullName}</strong><small>{person.email}</small></span></div></td><td><span className="role-label">{ROLE_NAMES[person.role] || person.role}</span></td><td>{person.designation || '—'}</td><td><span className={`user-state ${person.isActive ? 'enabled' : 'disabled'}`}>{person.isActive ? 'Active' : 'Inactive'}</span></td><td><div className="table-actions"><button className="text-button" disabled={busy} onClick={() => onEdit(person)}>Edit</button><button className="text-button" disabled={busy} onClick={() => onToggleActive(person)}>{person.isActive ? 'Deactivate' : 'Activate'}</button></div></td></tr>)}</tbody></table></div>
+      {error && <div className="alert alert-error" role="alert">{error}</div>}
+      <div className="panel table-panel"><div className="table-heading directory-heading"><div><h2>Workspace members</h2><p>{filteredPeople.length} of {people.length} people in your directory</p></div><label className="role-filter">Filter by role<select value={roleFilter} onChange={(event) => setRoleFilter(event.target.value)}><option value="all">All roles</option><option value="2">Project Manager</option><option value="4">Team Lead</option><option value="3">Developer</option><option value="5">QA Tester</option></select></label></div>
+        {loading ? <div className="loading-state"><span className="spinner" />Loading members…</div> : filteredPeople.length ? <div className="table-wrap table-responsive"><table className="table table-hover align-middle mb-0"><thead><tr><th>Member</th><th>Role</th><th>Designation</th><th>Status</th><th>Actions</th></tr></thead><tbody>{filteredPeople.map((person) => <tr key={person.id}><td><div className="table-person"><span className="avatar">{initials(person.fullName)}</span><span><strong>{person.fullName}</strong><small>{person.email}</small></span></div></td><td><span className="role-label">{ROLE_NAMES[person.role] || person.role}</span></td><td>{person.designation || '—'}</td><td><span className={`user-state ${person.isActive ? 'enabled' : 'disabled'}`}>{person.isActive ? 'Active' : 'Inactive'}</span></td><td><div className="table-actions"><button className="text-button" disabled={busy} onClick={() => onEdit(person)}>Edit</button><button className="text-button" disabled={busy} onClick={() => onToggleActive(person)}>{person.isActive ? 'Deactivate' : 'Activate'}</button></div></td></tr>)}</tbody></table></div> : <EmptyState title="No members found" detail={people.length ? 'Try another role filter.' : 'Add a member to populate the directory.'} />}
       </div>
       {userModal && <Modal title="Add member" onClose={onCloseModal}><UserForm busy={busy} onSubmit={onCreateUser} /></Modal>}
       {editingPerson && <Modal title="Edit member" onClose={onCloseEdit}><UserForm person={editingPerson} busy={busy} onSubmit={(values) => onUpdateUser(editingPerson.id, values)} /></Modal>}
@@ -1861,6 +2083,7 @@ function TeamPage({ people, onCreate, userModal, busy, onCloseModal, onCreateUse
 }
 
 function ProjectForm({ managers, busy, onSubmit, project }) {
+  const deadlineLocked = Boolean(project?.originalEndDate || project?.endDate)
   const [form, setForm] = useState(() => ({
     name: project?.name || '',
     description: project?.description || '',
@@ -1873,35 +2096,73 @@ function ProjectForm({ managers, busy, onSubmit, project }) {
     event.preventDefault()
     onSubmit({ ...form, managerId: Number(form.managerId), endDate: form.endDate || null, status: Number(form.status) })
   }
-  return <form className="form-stack" onSubmit={submit}><label>Project name<input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} required /></label><label>Description<textarea value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} rows="3" /></label><div className="form-row"><label>Start date<input type="date" value={form.startDate} onChange={(event) => setForm({ ...form, startDate: event.target.value })} required /></label><label>Target date<input type="date" min={form.startDate} value={form.endDate} onChange={(event) => setForm({ ...form, endDate: event.target.value })} /></label></div><label>Project manager<select value={form.managerId} onChange={(event) => setForm({ ...form, managerId: event.target.value })} required><option value="">Select a manager</option>{managers.map((manager) => <option key={manager.id} value={manager.id}>{manager.fullName}</option>)}</select></label>{project && <label>Project status<select value={form.status} onChange={(event) => setForm({ ...form, status: event.target.value })}><option value="1">Active</option><option value="2">Completed</option><option value="3">On hold</option></select></label>}<FormActions busy={busy} label={project ? 'Save project' : 'Create project'} /></form>
+  return <form className="form-stack" onSubmit={submit}>
+    <label>Project name<input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} required /></label>
+    <label>Description<textarea value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} rows="3" /></label>
+    <div className="form-row">
+      <label>Start date<input type="date" value={form.startDate} onChange={(event) => setForm({ ...form, startDate: event.target.value })} required /></label>
+      <label>Target date
+        <input type="date" min={form.startDate} value={form.endDate} disabled={deadlineLocked} onChange={(event) => setForm({ ...form, endDate: event.target.value })} />
+        {deadlineLocked && <small className="muted-copy">Deadline changes require an approved extension request.</small>}
+      </label>
+    </div>
+    <label>Project manager<select value={form.managerId} onChange={(event) => setForm({ ...form, managerId: event.target.value })} required><option value="">Select a manager</option>{managers.map((manager) => <option key={manager.id} value={manager.id}>{manager.fullName}</option>)}</select></label>
+    {project && <label>Project status<select value={form.status} onChange={(event) => setForm({ ...form, status: event.target.value })}><option value="1">Active</option><option value="2">Completed</option><option value="3">On hold</option></select></label>}
+    <FormActions busy={busy} label={project ? 'Save project' : 'Create project'} />
+  </form>
 }
 
-function TaskForm({ employees, session, role, busy, onSubmit }) {
+function TaskForm({ teams, session, busy, onSubmit }) {
   const today = localDateString()
-  const [form, setForm] = useState(() => ({ title: '', description: '', assignedToId: '', startDate: today, dueDate: '', priority: '2' }))
+  const [teamId, setTeamId] = useState(() => String(teams[0]?.id ?? ''))
+  const [assigneeId, setAssigneeId] = useState('')
+  const [rows, setRows] = useState([1])
+  const nextRow = useRef(2)
+  const [error, setError] = useState('')
+  const team = teams.find((item) => String(item.id) === teamId)
+  const assignees = (team?.members || []).filter((member) => member.isActive && member.userId !== session.id)
+
   function submit(event) {
     event.preventDefault()
-    onSubmit({
-      title: form.title,
-      description: form.description || null,
-      assignedToId: role === 'Employee' ? Number(session.id) : Number(form.assignedToId),
-      startDate: form.startDate,
-      dueDate: form.dueDate,
-      priority: Number(form.priority),
-    })
+    const form = new FormData(event.currentTarget)
+    const tasks = rows.map((row) => ({
+      teamId: Number(teamId), assignedToId: Number(assigneeId),
+      title: form.get(`title-${row}`).trim(), description: form.get(`description-${row}`).trim() || null,
+      startDate: form.get(`start-${row}`), dueDate: form.get(`due-${row}`), priority: Number(form.get(`priority-${row}`)),
+      requiresQa: form.has(`requires-qa-${row}`),
+    }))
+    const invalidIndex = tasks.findIndex((task) => !task.title || task.dueDate < task.startDate)
+    if (invalidIndex !== -1) {
+      const task = tasks[invalidIndex]
+      setError(`Task ${invalidIndex + 1}: ${task.title ? 'Choose a deadline on or after the start date.' : 'Enter a task title.'}`)
+      return
+    }
+    setError('')
+    onSubmit(tasks)
   }
+
+  if (!teams.length) return <p className="muted-copy">You need an assigned team before you can create tasks.</p>
   return <form className="form-stack" onSubmit={submit}>
-    <label>Task title<input value={form.title} onChange={(event) => setForm({ ...form, title: event.target.value })} placeholder="e.g. Prepare project brief" required /></label>
-    <label>Description<textarea value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} rows="3" maxLength="5000" /></label>
-    {role === 'Employee'
-      ? <p className="muted-copy">This task will be assigned to you.</p>
-      : <label>Assign to<select value={form.assignedToId} onChange={(event) => setForm({ ...form, assignedToId: event.target.value })} required><option value="">Select an employee</option><option value={session.id}>{session.fullName} (you)</option>{employees.map((person) => <option key={person.userId} value={person.userId}>{person.fullName}</option>)}</select></label>}
-    <label>Priority<select value={form.priority} onChange={(event) => setForm({ ...form, priority: event.target.value })}><option value="1">Low</option><option value="2">Normal</option><option value="3">High</option></select></label>
-    <div className="form-row">
-      <label>Start date<input type="date" max={form.dueDate || undefined} value={form.startDate} onChange={(event) => setForm({ ...form, startDate: event.target.value })} required /></label>
-      <label>Deadline<input type="date" min={form.startDate > today ? form.startDate : today} value={form.dueDate} onChange={(event) => setForm({ ...form, dueDate: event.target.value })} required /></label>
-    </div>
-    <FormActions busy={busy} disabled={(role !== 'Employee' && !form.assignedToId) || !form.startDate || !form.dueDate} label="Create task" />
+    {teams.length > 1 && <label>Team<select value={teamId} onChange={(event) => { setTeamId(event.target.value); setAssigneeId('') }} required>{teams.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>}
+    <label>Assign to<select value={assigneeId} onChange={(event) => setAssigneeId(event.target.value)} required><option value="">Select an assignee</option><option value={session.id}>{session.fullName} (you)</option>{assignees.map((person) => <option key={person.userId} value={person.userId}>{person.fullName} ({ROLE_NAMES[person.role] || 'Team member'})</option>)}</select></label>
+    {rows.map((row, index) => <fieldset className="form-stack task-form-row" key={row}>
+      <legend>Task {index + 1}</legend>
+      {rows.length > 1 && <button type="button" className="text-button" aria-label={`Remove task ${index + 1}`} onClick={() => setRows((current) => current.filter((item) => item !== row))}>Remove task</button>}
+      <label>Task title<input name={`title-${row}`} placeholder="e.g. Prepare project brief" required /></label>
+      <label>Description<textarea name={`description-${row}`} rows="3" maxLength="5000" /><small className="muted-copy">Optional. Up to 5,000 characters.</small></label>
+      <label>Priority<select name={`priority-${row}`} defaultValue="2"><option value="1">Low</option><option value="2">Normal</option><option value="3">High</option></select></label>
+      <label className="checkbox-label"><input name={`requires-qa-${row}`} type="checkbox" /> Requires QA testing</label>
+      <div className="form-row">
+        <label>Start date<input name={`start-${row}`} type="date" defaultValue={today} required /></label>
+        <label>Deadline<input name={`due-${row}`} type="date" min={today} required /></label>
+      </div>
+    </fieldset>)}
+    {error && <p className="form-error" role="alert">{error}</p>}
+    {rows.length < 25 ? <button type="button" className="button button-secondary" onClick={() => {
+      const row = nextRow.current++
+      setRows((current) => [...current, row])
+    }}>Add another task</button> : <small className="muted-copy">You can assign up to 25 tasks at once.</small>}
+    <FormActions busy={busy} label={rows.length === 1 ? 'Assign task' : `Assign ${rows.length} tasks`} />
   </form>
 }
 
@@ -1920,36 +2181,60 @@ function UserForm({ busy, onSubmit, person }) {
     if (person) {
       onSubmit({ fullName: form.fullName, role, designation: form.designation || null, isActive: form.isActive, newPassword: form.password || null })
     } else {
-      onSubmit({ fullName: form.fullName, email: form.email, password: form.password, role, designation: form.designation || null })
+      onSubmit({ fullName: form.fullName, email: form.email, password: form.password, role, designation: null })
     }
   }
-  return <form className="form-stack" onSubmit={submit}><label>Full name<input value={form.fullName} onChange={(event) => setForm({ ...form, fullName: event.target.value })} required /></label>{!person && <label>Email address<input type="email" value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} required /></label>}<div className="form-row"><label>Role<select value={form.role} onChange={(event) => setForm({ ...form, role: event.target.value })}><option value="3">Employee</option><option value="5">QA Tester</option><option value="4">Team Lead</option><option value="2">Project Manager</option>{person?.role === 1 && <option value="1">Admin</option>}</select></label><label>Designation<input value={form.designation} onChange={(event) => setForm({ ...form, designation: event.target.value })} /></label></div>{person && <label className="checkbox-label"><input type="checkbox" checked={form.isActive} onChange={(event) => setForm({ ...form, isActive: event.target.checked })} /> Active account</label>}<label>{person ? 'Reset password (optional)' : 'Temporary password'}<input type="password" minLength="8" value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} required={!person} /></label><FormActions busy={busy} label={person ? 'Save member' : 'Add member'} /></form>
-}
-
-function MemberForm({ people, busy, onSubmit }) {
-  const [userIds, setUserIds] = useState([])
-  function toggleUser(userId) {
-    setUserIds((selected) => selected.includes(userId)
-      ? selected.filter((id) => id !== userId)
-      : [...selected, userId])
-  }
-  function submit(event) { event.preventDefault(); onSubmit(userIds) }
   return <form className="form-stack" onSubmit={submit}>
-    {people.length ? <>
-      <p className="muted-copy">Select one or more developers to add to this project.</p>
-      <div className="employee-picker" role="group" aria-label="Available developers">
-        {people.map((person) => <label className="employee-option" key={person.id}>
-          <input type="checkbox" checked={userIds.includes(person.id)} onChange={() => toggleUser(person.id)} />
-          <span><strong>{person.fullName}</strong><small>{person.email}</small></span>
-        </label>)}
-      </div>
-      <FormActions busy={busy} disabled={!userIds.length} label={`Add ${userIds.length || ''} developer${userIds.length === 1 ? '' : 's'}`} />
-    </> : <p className="muted-copy">There are no unassigned developers available.</p>}
+    <label>Full name<input value={form.fullName} onChange={(event) => setForm({ ...form, fullName: event.target.value })} required /></label>
+    {!person && <label>Email address<input type="email" value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} required /></label>}
+    <div className={person ? 'form-row' : ''}>
+      <label>Role<select value={form.role} onChange={(event) => setForm({ ...form, role: event.target.value })}>
+        <option value="3">Developer</option>
+        <option value="5">QA Tester</option>
+        <option value="2">Project Manager</option>
+        <option value="4">Team Lead</option>
+        {person?.role === 1 && <option value="1">Admin</option>}
+      </select></label>
+      {person && <label>Designation<input value={form.designation} onChange={(event) => setForm({ ...form, designation: event.target.value })} /></label>}
+    </div>
+    {person && <label className="checkbox-label"><input type="checkbox" checked={form.isActive} onChange={(event) => setForm({ ...form, isActive: event.target.checked })} /> Active account</label>}
+    <PasswordField label={person ? 'Reset password (optional)' : 'Temporary password'} autoComplete="new-password" value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} validateNew required={!person} />
+    <FormActions busy={busy} label={person ? 'Save member' : 'Add member'} />
   </form>
 }
 
-function FormActions({ busy, disabled = false, label = 'Save changes' }) {
-  return <div className="form-actions"><button type="submit" className="button button-primary" disabled={busy || disabled}>{busy ? 'Saving…' : label}</button></div>
+function PasswordField({ label, validateNew = false, onChange, ...props }) {
+  const [visible, setVisible] = useState(false)
+  const [validation, setValidation] = useState('')
+  const id = useId()
+  const helpId = `${id}-help`
+
+  function update(event) {
+    if (validateNew) {
+      const input = event.target
+      let message = ''
+      if (input.value && (!input.value.trim() || input.value.length < 8)) message = 'Enter at least 8 characters.'
+      else if (new TextEncoder().encode(input.value).length > 72) message = 'Use at most 72 UTF-8 bytes.'
+      input.setCustomValidity(message)
+      setValidation(message)
+    }
+    onChange?.(event)
+  }
+
+  return <div className="password-field">
+    <label htmlFor={id}>{label}</label>
+    <div className="password-input-row">
+      <input {...props} id={id} type={visible ? 'text' : 'password'} spellCheck={false} aria-describedby={validateNew ? helpId : undefined} aria-invalid={Boolean(validation)} onChange={update} />
+      <button type="button" className="password-toggle" aria-controls={id} aria-label={`${visible ? 'Hide' : 'Show'} ${label.toLowerCase()}`} aria-pressed={visible} onClick={() => setVisible((current) => !current)}>
+        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z" /><circle cx="12" cy="12" r="2.5" />{visible && <path d="m3 3 18 18" />}</svg>
+      </button>
+    </div>
+    {validateNew && <small id={helpId} className={validation ? 'form-error' : 'muted-copy'}>{validation || 'Use at least 8 characters and no more than 72 UTF-8 bytes.'}</small>}
+  </div>
+}
+
+function FormActions({ busy, label = 'Save changes' }) {
+  return <div className="form-actions"><button type="submit" className="button button-primary" disabled={busy}>{busy ? 'Saving…' : label}</button></div>
 }
 
 function Modal({ title, onClose, children }) {

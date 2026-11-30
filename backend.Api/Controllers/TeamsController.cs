@@ -56,7 +56,7 @@ public class TeamsController(AppDbContext db, IWebHostEnvironment env) : Control
                 (team.TeamLeadId == User.UserId() || team.Members.Any(member => member.UserId == User.UserId()))))
             return Ok(Array.Empty<UserDto>());
 
-        var busyEmployees = db.EmployeesInOtherActiveProjects(projectId);
+        var busyEmployees = db.EmployeesInOtherOpenProjects(projectId);
         var busyLeads = db.LeadsInOtherActiveProjects(projectId);
         var people = await db.Users.Where(user => user.IsActive &&
                 (((user.Role == UserRole.Employee || user.Role == UserRole.QATester) && !busyEmployees.Contains(user.Id)) ||
@@ -96,8 +96,8 @@ public class TeamsController(AppDbContext db, IWebHostEnvironment env) : Control
         if (!await AreActiveEmployees(employeeIds))
             return BadRequest("All team members must be active employees");
         if (await db.LeadsHaveOtherActiveProject(projectId, [dto.TeamLeadId]) ||
-            await db.EmployeesHaveOtherActiveProject(projectId, employeeIds))
-            return Conflict("The Team Lead or a selected employee already belongs to another active project");
+            await db.EmployeesHaveOtherOpenProject(projectId, employeeIds))
+            return Conflict("The Team Lead or a selected employee already belongs to another open project");
         await AddProjectMembers(projectId, employeeIds);
 
         var team = new Team
@@ -119,11 +119,11 @@ public class TeamsController(AppDbContext db, IWebHostEnvironment env) : Control
         return CreatedAtAction(nameof(GetAll), new { projectId }, new { team.Id });
     }
 
-    [HttpPut("{teamId}"), Authorize(Roles = "Manager,TeamLead,Employee,QATester"), Consumes("application/json")]
+    [HttpPut("{teamId}"), Authorize(Roles = "Manager"), Consumes("application/json")]
     public Task<IActionResult> Update(int projectId, int teamId, TeamUpdateDto dto) =>
         UpdateTeam(projectId, teamId, dto, []);
 
-    [HttpPut("{teamId}"), Authorize(Roles = "Manager,TeamLead,Employee,QATester"), Consumes("multipart/form-data"), RequestSizeLimit(25_000_000)]
+    [HttpPut("{teamId}"), Authorize(Roles = "Manager"), Consumes("multipart/form-data"), RequestSizeLimit(25_000_000)]
     public Task<IActionResult> UpdateWithResources(int projectId, int teamId, [FromForm] string name,
         [FromForm] int teamLeadId, [FromForm] int[] employeeIds, [FromForm] List<IFormFile> resources) =>
         UpdateTeam(projectId, teamId, new TeamUpdateDto(name, teamLeadId, employeeIds), resources);
@@ -139,12 +139,6 @@ public class TeamsController(AppDbContext db, IWebHostEnvironment env) : Control
         var team = await db.Teams.Include(item => item.Members)
             .FirstOrDefaultAsync(item => item.Id == teamId && item.ProjectId == projectId);
         if (team is null) return NotFound();
-        var userId = User.UserId();
-        var isTeamLead = User.IsInRole(nameof(UserRole.TeamLead)) && team.TeamLeadId == userId;
-        var isTeamMember = (User.IsInRole(nameof(UserRole.Employee)) || User.IsInRole(nameof(UserRole.QATester))) &&
-            team.Members.Any(member => member.UserId == userId);
-        if (!User.IsInRole(nameof(UserRole.Manager)) && !isTeamLead && !isTeamMember)
-            return Forbid();
         if (string.IsNullOrWhiteSpace(dto.Name) || dto.Name.Trim().Length > 120)
             return BadRequest("Team name must be between 1 and 120 characters");
         if (!await IsActiveTeamLead(dto.TeamLeadId))
@@ -160,8 +154,8 @@ public class TeamsController(AppDbContext db, IWebHostEnvironment env) : Control
             return BadRequest("New team members must be active employees");
         if ((team.TeamLeadId != dto.TeamLeadId &&
                 await db.LeadsHaveOtherActiveProject(projectId, [dto.TeamLeadId])) ||
-            await db.EmployeesHaveOtherActiveProject(projectId, addedIds))
-            return Conflict("The Team Lead or a selected employee already belongs to another active project");
+            await db.EmployeesHaveOtherOpenProject(projectId, addedIds))
+            return Conflict("The Team Lead or a selected employee already belongs to another open project");
 
         var requested = employeeIds.ToHashSet();
         var removedIds = team.Members.Where(member => !requested.Contains(member.UserId))
@@ -183,6 +177,10 @@ public class TeamsController(AppDbContext db, IWebHostEnvironment env) : Control
             .Distinct()
             .ToArrayAsync();
         var releasedIds = removedIds.Except(stillAssignedIds).ToArray();
+        if (releasedIds.Length > 0 && await db.ProjectTasks.AnyAsync(task => task.ProjectId == projectId &&
+                task.QaTesterId.HasValue && releasedIds.Contains(task.QaTesterId.Value) &&
+                (task.Status == WorkStatus.QaTesting || task.Status == WorkStatus.QaChanges)))
+            return Conflict("Finish active QA testing before removing the assigned tester from the project.");
         if (releasedIds.Length > 0)
         {
             var releasedProjectMembers = await db.ProjectMembers
@@ -277,11 +275,11 @@ public class TeamsController(AppDbContext db, IWebHostEnvironment env) : Control
             team.Project.Name,
             team.Members.OrderBy(member => member.User.FullName)
                 .Select(member => new TeamMemberSummaryDto(member.UserId, member.User.FullName,
-                    member.User.Email, member.User.Designation, member.User.IsActive)).ToList(),
+                    member.User.Email, member.User.Designation, member.User.IsActive, member.User.Role)).ToList(),
             team.Tasks.Count,
             team.Tasks.Count(task => task.Status == WorkStatus.Todo),
             team.Tasks.Count(task => task.Status == WorkStatus.InProgress),
-            team.Tasks.Count(task => task.Status == WorkStatus.InReview),
+            team.Tasks.Count(task => task.Status == WorkStatus.InReview || task.Status == WorkStatus.FinalReview),
             team.Tasks.Count(task => task.Status == WorkStatus.Completed),
             team.Tasks.Count(task => task.DueDate < DateTime.UtcNow &&
                 task.Status != WorkStatus.Completed),
