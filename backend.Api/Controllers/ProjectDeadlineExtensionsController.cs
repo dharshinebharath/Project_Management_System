@@ -21,16 +21,17 @@ public sealed class ProjectDeadlineExtensionsController(AppDbContext db) : Contr
         if (User.IsInRole(nameof(UserRole.Manager)) && project.ManagerId != User.UserId())
             return Forbid();
 
-        return Ok(await ExtensionDtos(db.ProjectDeadlineExtensions.Where(request => request.ProjectId == projectId))
-            .OrderByDescending(request => request.RequestedAt)
+        return Ok(await ExtensionDtos(db.ProjectDeadlineExtensions
+                .Where(request => request.ProjectId == projectId)
+                .OrderByDescending(request => request.RequestedAt))
             .ToListAsync());
     }
 
     [HttpGet("~/api/deadline-extensions/pending"), Authorize(Roles = "Admin")]
     public async Task<IActionResult> GetPending() =>
         Ok(await ExtensionDtos(db.ProjectDeadlineExtensions
-                .Where(request => request.Status == DeadlineExtensionStatus.Pending))
-            .OrderBy(request => request.RequestedAt)
+                .Where(request => request.Status == DeadlineExtensionStatus.Pending)
+                .OrderBy(request => request.RequestedAt))
             .ToListAsync());
 
     [HttpPost, Authorize(Roles = "Manager")]
