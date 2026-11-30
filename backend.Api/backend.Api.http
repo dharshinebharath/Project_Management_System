@@ -9,3 +9,39 @@ GET {{backend.Api_HostAddress}}/weatherforecast/
 Accept: application/json
 
 ###
+
+@projectId = 1
+@extensionRequestId = 1
+@managerToken = replace-with-manager-token
+@adminToken = replace-with-admin-token
+
+### Get a project's deadline extension history (Manager token)
+GET {{backend.Api_HostAddress}}/api/projects/{{projectId}}/deadline-extensions
+Authorization: Bearer {{managerToken}}
+Accept: application/json
+
+### Request a project deadline extension (Manager token)
+POST {{backend.Api_HostAddress}}/api/projects/{{projectId}}/deadline-extensions
+Authorization: Bearer {{managerToken}}
+Content-Type: application/json
+
+{
+  "reason": "The integration testing phase needs additional time.",
+  "proposedDeadline": "2027-01-30"
+}
+
+### List pending deadline extension requests (Admin token)
+GET {{backend.Api_HostAddress}}/api/deadline-extensions/pending
+Authorization: Bearer {{adminToken}}
+Accept: application/json
+
+### Approve a deadline extension (Admin token; set approve to false to reject)
+PUT {{backend.Api_HostAddress}}/api/deadline-extensions/{{extensionRequestId}}/review
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "approve": true
+}
+
+###

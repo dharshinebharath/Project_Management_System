@@ -12,10 +12,21 @@ public record UserUpdateDto(string FullName, UserRole Role, string? Designation,
 
 public record ProjectSaveDto(string Name, string? Description, DateTime StartDate, DateTime? EndDate, ProjectStatus Status, int ManagerId);
 public record ProjectListDto(int Id, string Name, ProjectStatus Status, DateTime StartDate, DateTime? EndDate,
+                             DateTime? OriginalEndDate, DateTime? CompletedAt,
                              string ManagerName, int MemberCount, int Progress);
 public record MemberDto(int UserId, string FullName, string Email, string? Designation, DateTime JoinedAt);
 public record ProjectDetailDto(int Id, string Name, string? Description, DateTime StartDate, DateTime? EndDate,
-                               ProjectStatus Status, int ManagerId, string ManagerName, List<MemberDto> Members);
+                               DateTime? OriginalEndDate, DateTime? CompletedAt, ProjectStatus Status,
+                               int ManagerId, string ManagerName, List<MemberDto> Members);
+/// <summary>Represents a Project Manager's proposed project deadline extension.</summary>
+public sealed record DeadlineExtensionCreateDto(string Reason, DateTime ProposedDeadline);
+/// <summary>Represents an Admin's approval decision for a deadline extension.</summary>
+public sealed record DeadlineExtensionReviewDto(bool Approve);
+/// <summary>Represents a requested or reviewed project deadline extension.</summary>
+public sealed record DeadlineExtensionDto(int Id, int ProjectId, string ProjectName, string ManagerName,
+                                          DateTime OriginalDeadline, DateTime ProposedDeadline, string Reason,
+                                          DeadlineExtensionStatus Status, string RequestedBy, DateTime RequestedAt,
+                                          string? ReviewedBy, DateTime? ReviewedAt);
 public record HistoryDto(int Id, string Action, string PerformedBy, DateTime CreatedAt);
 
 public record AddMemberDto(int UserId);

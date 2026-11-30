@@ -17,7 +17,7 @@ public static class UserExtensions
         if (u.IsInRole("Manager")) return q.Where(p => p.ManagerId == id);
         if (u.IsInRole("TeamLead"))
             return OneActiveProject(q.Where(p => p.Teams.Any(t => t.TeamLeadId == id)));
-        if (u.IsInRole("Employee"))
+        if (u.IsInRole("Employee") || u.IsInRole("QATester"))
             return OneActiveProject(q.Where(p => p.Members.Any(m => m.UserId == id) ||
                 p.Teams.Any(t => t.Members.Any(m => m.UserId == id))));
         return q.Where(_ => false);
@@ -39,7 +39,7 @@ public static class UserExtensions
         if (user.IsInRole(nameof(UserRole.TeamLead)))
             return files.Where(file => (file.Team == null || file.Team.TeamLeadId == id) &&
                 (file.Task == null || file.Task.Team != null && file.Task.Team.TeamLeadId == id));
-        if (user.IsInRole(nameof(UserRole.Employee)))
+        if (user.IsInRole(nameof(UserRole.Employee)) || user.IsInRole(nameof(UserRole.QATester)))
             return files.Where(file => file.TeamId == null &&
                 (file.Task == null || file.Task.AssignedToId == id));
         return files;

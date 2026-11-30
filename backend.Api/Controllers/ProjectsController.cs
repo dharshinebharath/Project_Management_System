@@ -21,10 +21,10 @@ public class ProjectsController(AppDbContext db) : ControllerBase
         if (status.HasValue) q = q.Where(p => p.Status == status);
         var userId = User.UserId();
         var isTeamLead = User.IsInRole(nameof(UserRole.TeamLead));
-        var isEmployee = User.IsInRole(nameof(UserRole.Employee));
+        var isEmployee = User.IsInRole(nameof(UserRole.Employee)) || User.IsInRole(nameof(UserRole.QATester));
 
         var list = await q.OrderByDescending(p => p.StartDate).Select(p => new ProjectListDto(
-            p.Id, p.Name, p.Status, p.StartDate, p.EndDate, p.Manager.FullName,
+            p.Id, p.Name, p.Status, p.StartDate, p.EndDate, p.OriginalEndDate, p.CompletedAt, p.Manager.FullName,
             isTeamLead
                 ? p.Teams.Where(team => team.TeamLeadId == userId)
                     .SelectMany(team => team.Members).Select(member => member.UserId).Distinct().Count()
@@ -42,7 +42,8 @@ public class ProjectsController(AppDbContext db) : ControllerBase
         var userId = User.UserId();
         var isTeamLead = User.IsInRole(nameof(UserRole.TeamLead));
         var p = await db.Projects.VisibleTo(User).Where(x => x.Id == id).Select(x => new ProjectDetailDto(
-            x.Id, x.Name, x.Description, x.StartDate, x.EndDate, x.Status, x.ManagerId, x.Manager.FullName,
+            x.Id, x.Name, x.Description, x.StartDate, x.EndDate, x.OriginalEndDate, x.CompletedAt,
+            x.Status, x.ManagerId, x.Manager.FullName,
             x.Members.Where(m => !isTeamLead || x.Teams.Any(t => t.TeamLeadId == userId &&
                     t.Members.Any(tm => tm.UserId == m.UserId)))
                 .Select(m => new MemberDto(m.UserId, m.User.FullName, m.User.Email,
@@ -51,7 +52,7 @@ public class ProjectsController(AppDbContext db) : ControllerBase
         return p is null ? NotFound() : Ok(p);
     }
 
-    [HttpGet("{id}/history"), Authorize(Roles = "Admin,Manager,TeamLead,Employee")]
+    [HttpGet("{id}/history"), Authorize(Roles = "Admin,Manager,TeamLead,Employee,QATester")]
     public async Task<IActionResult> History(int id)
     {
         if (!await db.Projects.VisibleTo(User).AnyAsync(p => p.Id == id)) return NotFound();
@@ -74,6 +75,7 @@ public class ProjectsController(AppDbContext db) : ControllerBase
     [HttpPost, Authorize(Roles = "Admin")]
     public async Task<IActionResult> Create(ProjectSaveDto dto)
     {
+        if (!Enum.IsDefined(dto.Status)) return BadRequest("Invalid project status");
         if (!await db.Users.AnyAsync(u => u.Id == dto.ManagerId &&
             u.Role == UserRole.Manager && u.IsActive))
             return BadRequest("Selected user is not an active manager");
@@ -84,6 +86,8 @@ public class ProjectsController(AppDbContext db) : ControllerBase
             Description = dto.Description,
             StartDate = dto.StartDate,
             EndDate = dto.EndDate,
+            OriginalEndDate = dto.EndDate,
+            CompletedAt = dto.Status == ProjectStatus.Completed ? DateTime.UtcNow : null,
             Status = dto.Status,
             ManagerId = dto.ManagerId
         };
@@ -104,6 +108,9 @@ public class ProjectsController(AppDbContext db) : ControllerBase
         if (!await db.Users.AnyAsync(u => u.Id == dto.ManagerId &&
             u.Role == UserRole.Manager && u.IsActive))
             return BadRequest("Selected user is not an active manager");
+        if (p.EndDate?.Date != dto.EndDate?.Date &&
+            !(p.EndDate is null && p.OriginalEndDate is null))
+            return BadRequest("Use a deadline extension request to change this project's deadline");
         if (p.Status != ProjectStatus.Active && dto.Status == ProjectStatus.Active)
         {
             var employees = await db.ProjectMembers.Where(member => member.ProjectId == id)
@@ -117,8 +124,15 @@ public class ProjectsController(AppDbContext db) : ControllerBase
                 return Conflict("An employee or Team Lead already belongs to another active project");
         }
         if (p.Status != dto.Status) Log(id, $"Status changed: {p.Status} → {dto.Status}");
+        if (p.Status != ProjectStatus.Completed && dto.Status == ProjectStatus.Completed)
+            p.CompletedAt = DateTime.UtcNow;
+        if (p.EndDate is null && p.OriginalEndDate is null && dto.EndDate.HasValue)
+        {
+            p.OriginalEndDate = dto.EndDate.Value.Date;
+            p.EndDate = dto.EndDate.Value.Date;
+        }
         p.Name = dto.Name; p.Description = dto.Description; p.StartDate = dto.StartDate;
-        p.EndDate = dto.EndDate; p.Status = dto.Status; p.ManagerId = dto.ManagerId;
+        p.Status = dto.Status; p.ManagerId = dto.ManagerId;
         await db.SaveChangesAsync();
         await transaction.CommitAsync();
         return NoContent();
@@ -144,7 +158,8 @@ public class ProjectsController(AppDbContext db) : ControllerBase
         if (await db.ProjectMembers.AnyAsync(m => m.ProjectId == id && m.UserId == dto.UserId))
             return Conflict("Already a member");
         var emp = await db.Users.FirstOrDefaultAsync(u =>
-            u.Id == dto.UserId && u.Role == UserRole.Employee && u.IsActive);
+            u.Id == dto.UserId &&
+            (u.Role == UserRole.Employee || u.Role == UserRole.QATester) && u.IsActive);
         if (emp is null) return NotFound("Active employee not found");
         if (await db.EmployeesHaveOtherActiveProject(id, [emp.Id]))
             return Conflict("This employee already belongs to another active project");
@@ -166,7 +181,8 @@ public class ProjectsController(AppDbContext db) : ControllerBase
 
         var userIds = dto.UserIds.Distinct().ToArray();
         var employees = await db.Users
-            .Where(u => userIds.Contains(u.Id) && u.Role == UserRole.Employee && u.IsActive)
+            .Where(u => userIds.Contains(u.Id) &&
+                (u.Role == UserRole.Employee || u.Role == UserRole.QATester) && u.IsActive)
             .ToListAsync();
         if (employees.Count != userIds.Length)
             return BadRequest("All selected users must be active employees");

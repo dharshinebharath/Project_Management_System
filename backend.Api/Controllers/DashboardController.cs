@@ -23,7 +23,7 @@ public class DashboardController(AppDbContext db) : ControllerBase
 
         var visibleProjectIds = db.Projects.VisibleTo(User).Select(p => p.Id);
         var taskQuery = db.ProjectTasks.Where(t => visibleProjectIds.Contains(t.ProjectId));
-        if (User.IsInRole(nameof(UserRole.Employee)))
+        if (User.IsInRole(nameof(UserRole.Employee)) || User.IsInRole(nameof(UserRole.QATester)))
             taskQuery = taskQuery.Where(t => t.AssignedToId == User.UserId());
         else if (User.IsInRole(nameof(UserRole.TeamLead)))
             taskQuery = taskQuery.Where(t => t.Team != null && t.Team.TeamLeadId == User.UserId());
@@ -38,13 +38,17 @@ public class DashboardController(AppDbContext db) : ControllerBase
         var projectManagers = User.IsInRole("Admin")
             ? await db.Users.CountAsync(user => user.Role == UserRole.Manager && user.IsActive)
             : (int?)null;
+        var overdueProjects = await db.Projects.VisibleTo(User).CountAsync(project =>
+            project.Status != ProjectStatus.Completed && project.EndDate.HasValue &&
+            project.EndDate.Value < DateTime.UtcNow.Date);
 
         return Ok(new
         {
             projectsByStatus = chart,
             tasksByStatus = taskChart,
             totalUsers = users,
-            totalProjectManagers = projectManagers
+            totalProjectManagers = projectManagers,
+            overdueProjects
         });
     }
 
@@ -83,7 +87,7 @@ public class DashboardController(AppDbContext db) : ControllerBase
         if (User.IsInRole(nameof(UserRole.TeamLead)))
             projectTasks = projectTasks.Where(task =>
                 task.Team != null && task.Team.TeamLeadId == User.UserId());
-        else if (User.IsInRole(nameof(UserRole.Employee)))
+        else if (User.IsInRole(nameof(UserRole.Employee)) || User.IsInRole(nameof(UserRole.QATester)))
             projectTasks = projectTasks.Where(task => task.AssignedToId == User.UserId());
         var groups = await projectTasks
             .GroupBy(t => t.Status).Select(g => new { g.Key, Count = g.Count() }).ToListAsync();

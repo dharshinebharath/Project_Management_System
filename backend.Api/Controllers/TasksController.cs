@@ -17,7 +17,7 @@ public class TasksController(AppDbContext db) : ControllerBase
         if (!await db.Projects.VisibleTo(User).AnyAsync(p => p.Id == projectId)) return NotFound();
 
         var tasks = db.ProjectTasks.Where(t => t.ProjectId == projectId);
-        if (User.IsInRole(nameof(UserRole.Employee)))
+        if (User.IsInRole(nameof(UserRole.Employee)) || User.IsInRole(nameof(UserRole.QATester)))
             tasks = tasks.Where(t => t.AssignedToId == User.UserId());
         else if (User.IsInRole(nameof(UserRole.TeamLead)))
             tasks = tasks.Where(t => t.Team != null && t.Team.TeamLeadId == User.UserId());
@@ -47,7 +47,8 @@ public class TasksController(AppDbContext db) : ControllerBase
         if (dto.TeamId.HasValue) teams = teams.Where(team => team.Id == dto.TeamId);
         if (assigneeId != leadId)
             teams = teams.Where(team => team.Members.Any(member => member.UserId == assigneeId &&
-                member.User.Role == UserRole.Employee && member.User.IsActive));
+                (member.User.Role == UserRole.Employee || member.User.Role == UserRole.QATester) &&
+                member.User.IsActive));
         var teamId = await teams.OrderBy(team => team.Id).Select(team => (int?)team.Id).FirstOrDefaultAsync();
         if (teamId is null)
             return BadRequest("Select yourself or an active employee on one of your teams");
@@ -77,7 +78,7 @@ public class TasksController(AppDbContext db) : ControllerBase
         return CreatedAtAction(nameof(GetAll), new { projectId }, new { task.Id });
     }
 
-    [HttpPut("{taskId}/status"), Authorize(Roles = "Manager,TeamLead,Employee")]
+    [HttpPut("{taskId}/status"), Authorize(Roles = "Manager,TeamLead,Employee,QATester")]
     public async Task<IActionResult> UpdateStatus(int projectId, int taskId, TaskStatusDto dto)
     {
         if (!await db.Projects.VisibleTo(User).AnyAsync(p => p.Id == projectId && p.Status == ProjectStatus.Active))
